@@ -14,36 +14,36 @@ START_IMG = "https://files.catbox.moe/dyrbu4.jpg"
 
 SAMPLE_RATE = 48000
 
-# 3 normal DSP presets (koi real/AI voice nahi, sirf ffmpeg audio filters)
+# 3 noticeable normal DSP presets (koi real/AI voice nahi, sirf ffmpeg audio filters)
 DEFAULT_PRESET = "deep_loud"
 VOICE_PRESETS = {
     "deep_loud": {
         "label": "ᴅᴇᴇᴘ + ʟᴏᴜᴅ",
-        "pitch": 0.92,
-        "volume": 1.35,
-        "highpass": 60,
-        "lowpass": 4200,
+        "pitch": 0.84,
+        "volume": 1.65,
+        "highpass": 70,
+        "lowpass": 3800,
     },
     "warm_clear": {
         "label": "ᴡᴀʀᴍ + ᴄʟᴇᴀʀ",
-        "pitch": 1.0,
-        "volume": 1.20,
-        "highpass": 85,
-        "lowpass": 3900,
+        "pitch": 0.90,
+        "volume": 1.50,
+        "highpass": 90,
+        "lowpass": 3500,
     },
     "soft_deep": {
         "label": "ꜱᴏꜰᴛ ᴅᴇᴇᴘ",
-        "pitch": 0.88,
-        "volume": 1.20,
-        "highpass": 65,
-        "lowpass": 4000,
+        "pitch": 0.78,
+        "volume": 1.55,
+        "highpass": 60,
+        "lowpass": 3600,
     },
 }
 
 # VC streaming ke liye audio source
 DEFAULT_VC_AUDIO = os.environ.get("DEFAULT_VC_AUDIO", "vc_sample.mp3")
 
-# Local JSON files
+# Local JSON files (bina external database ke)
 SESSIONS_FILE = "sessions.json"
 SETTINGS_FILE = "settings.json"
 TEMP_AUDIO_DIR = "temp_audio"
