@@ -65,26 +65,61 @@ def set_user_preset(uid: int, preset_name: str) -> bool:
     return True
 
 
+def get_user_volume(uid: int) -> int:
+    raw = get_user_cfg(uid).get("volume_level", config.DEFAULT_VOLUME_LEVEL)
+    try:
+        val = int(raw)
+    except Exception:
+        val = config.DEFAULT_VOLUME_LEVEL
+    return max(config.MIN_VOLUME, min(config.MAX_VOLUME, val))
+
+
+def set_user_volume(uid: int, level: int) -> int:
+    clamped = max(config.MIN_VOLUME, min(config.MAX_VOLUME, int(level)))
+    update_user_cfg(uid, "volume_level", clamped)
+    return clamped
+
+
 def apply_voice_preset(
     input_path: str,
     output_path: str,
     preset_name: str = config.DEFAULT_PRESET,
     output_format: str | None = None,
+    volume_level: int | None = None,
 ) -> None:
     preset = config.VOICE_PRESETS.get(preset_name) or config.VOICE_PRESETS[config.DEFAULT_PRESET]
     pitch = float(preset["pitch"])
-    volume = float(preset["volume"])
+    preset_vol = float(preset["volume"])
     highpass = int(preset["highpass"])
     lowpass = int(preset["lowpass"])
+    bass_gain = float(preset.get("bass_gain", 5.0))
+    use_echo = bool(preset.get("echo", False))
+
+    level = config.DEFAULT_VOLUME_LEVEL if volume_level is None else max(
+        config.MIN_VOLUME, min(config.MAX_VOLUME, int(volume_level))
+    )
+    # 100 = 1.0x, 600 = 6.0x, 1000 = 10.0x
+    user_mult = level / 100.0
+    final_vol = round(preset_vol * user_mult, 3)
 
     shifted_rate = int(config.SAMPLE_RATE * pitch)
-    filter_chain = (
-        f"asetrate={shifted_rate},"
-        f"aresample={config.SAMPLE_RATE},"
-        f"highpass=f={highpass},"
-        f"lowpass=f={lowpass},"
-        f"volume={volume}"
-    )
+    tempo = max(0.5, min(2.0, 1.0 / pitch)) if pitch > 0 else 1.0
+
+    filters = [
+        f"asetrate={shifted_rate}",
+        f"aresample={config.SAMPLE_RATE}",
+        f"atempo={tempo:.4f}",
+        f"highpass=f={highpass}",
+        f"equalizer=f=180:width_type=o:width=1.2:g={bass_gain}",
+        f"lowpass=f={lowpass}",
+        "acompressor=threshold=-16dB:ratio=4:attack=10:release=100",
+        f"volume={final_vol}",
+        "alimiter=limit=0.98:attack=5:release=50",
+    ]
+    if use_echo:
+        filters.append("aecho=0.8:0.7:35:0.15")
+
+    filter_chain = ",".join(filters)
 
     cmd = ["ffmpeg", "-y", "-i", input_path, "-af", filter_chain]
     if output_format == "mp3":
@@ -93,14 +128,17 @@ def apply_voice_preset(
         cmd.extend(["-c:a", "libopus", "-b:a", "64k"])
     cmd.append(output_path)
 
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        err_tail = (proc.stderr or "").strip().splitlines()[-3:]
+        raise RuntimeError(" | ".join(err_tail) if err_tail else "ffmpeg failed")
 
 
 START_CAPTION = (
     "🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ ʙᴏᴛ**\n\n"
-    "> ✨ 3 ɴᴏʀᴍᴀʟ ᴅꜱᴘ ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ (ᴠᴏɪᴄᴇ ɴᴏᴛᴇ + ᴠᴄ)\n"
-    "> 🔐 ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ & ꜱᴇꜱꜱɪᴏɴ ᴍᴀɴᴀɢᴇᴍᴇɴᴛ\n"
-    "> ⚡ ʀᴇɴᴅᴇʀ + ᴄʀᴏɴ ʀᴇᴀᴅʏ\n\n"
+    "> ✨ ꜰᴜʟʟ ʟᴏᴜᴅ + ʀᴇᴀʟ ʙʜᴀʀɪ ᴅꜱᴘ ᴘʀᴇꜱᴇᴛꜱ\n"
+    "> 🔊 ᴠᴏʟᴜᴍᴇ ᴄᴏɴᴛʀᴏʟ (`0 - 1000`)\n"
+    "> 🔐 ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ & ᴠᴄ ꜱᴛʀᴇᴀᴍ\n\n"
     f"👑 **ᴏᴡɴᴇʀ:** {config.OWNER_USERNAME}\n"
     f"📢 **ᴜᴘᴅᴀᴛᴇ:** [ᴄʟɪᴄᴋ ʜᴇʀᴇ]({config.UPDATE_CHANNEL})\n"
     f"💬 **ꜱᴜᴘᴘᴏʀᴛ:** [ᴄʟɪᴄᴋ ʜᴇʀᴇ]({config.SUPPORT_CHAT})"
@@ -112,6 +150,7 @@ HELP_MENU_TEXT = (
     "> 🔹 `/help` — ᴀʟʟ ᴄᴏᴍᴍᴀɴᴅꜱ ʟɪꜱᴛ\n"
     "> 🔹 `/guide` — ᴄᴏᴍᴘʟᴇᴛᴇ ᴜꜱᴀɢᴇ ɢᴜɪᴅᴇ\n"
     "> 🔹 `/preset` — 3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ ᴄʜᴜɴᴇɪɴ\n"
+    "> 🔹 `/volume <0-1000>` — ᴠᴏʟᴜᴍᴇ ᴀᴅᴊᴜꜱᴛ ᴋᴀʀᴇɪɴ\n"
     "> 🔹 `/voiceon` — ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ ᴋᴀʀᴇɪɴ\n"
     "> 🔹 `/voiceoff` — ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏꜰꜰ ᴋᴀʀᴇɪɴ\n"
     "> 🔹 `/login` — ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ꜱᴛᴀʀᴛ ᴋᴀʀᴇɪɴ\n"
@@ -124,11 +163,11 @@ HELP_MENU_TEXT = (
 
 GUIDE_TEXT = (
     "📘 **ᴄᴏᴍᴘʟᴇᴛᴇ ɢᴜɪᴅᴇ**\n\n"
-    "> 1️⃣ **ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ:** ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ **ᴏɴ** ʜᴏɴᴇ ᴘᴀʀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ᴀᴘᴋᴇ ꜱᴇʟᴇᴄᴛᴇᴅ ᴘʀᴇꜱᴇᴛ ꜱᴇ ᴘʀᴏᴄᴇꜱꜱ ʜᴏɢᴀ.\n"
-    "> 2️⃣ **3 ᴘʀᴇꜱᴇᴛꜱ:** `/preset deep_loud`, `/preset warm_clear`, ʏᴀ `/preset soft_deep` ꜱᴇ ᴘʀᴇꜱᴇᴛ ʙᴀᴅʟᴇɪɴ.\n"
-    "> 3️⃣ **ᴏɴ / ᴏꜰꜰ ᴛᴏɢɢʟᴇ:** `/voiceoff` ꜱᴇ ʙᴀɴᴅ ᴀᴜʀ `/voiceon` ꜱᴇ ᴄʜᴀʟᴜ ᴋᴀʀᴇɪɴ.\n"
-    "> 4️⃣ **ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ:** `/login` → ᴘʜᴏɴᴇ (+ᴄᴄ) → ᴏᴛᴘ → (2ꜰᴀ ʜᴏ ᴛᴏ ᴘᴀꜱꜱᴡᴏʀᴅ). `/accounts` ꜱᴇ ʟɪꜱᴛ ᴅᴇᴋʜᴇɪɴ.\n"
-    "> 5️⃣ **ᴠᴄ ꜱᴛʀᴇᴀᴍ:** ʟᴏɢɪɴ ᴋᴇ ʙᴀᴀᴅ ᴋɪꜱɪ ᴀᴜᴅɪᴏ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc -1001234567890` ʙʜᴇᴊᴇɪɴ; ʀᴏᴋɴᴇ ᴋᴇ ʟɪʏᴇ `/leavevc -1001234567890`."
+    "> 1️⃣ **ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ:** ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ **ᴏɴ** ʜᴏɴᴇ ᴘᴀʀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ᴀᴘᴋᴇ ꜱᴇʟᴇᴄᴛᴇᴅ ᴘʀᴇꜱᴇᴛ + ᴠᴏʟᴜᴍᴇ ꜱᴇ ᴘʀᴏᴄᴇꜱꜱ ʜᴏɢᴀ.\n"
+    "> 2️⃣ **ᴠᴏʟᴜᴍᴇ (`0 - 1000`):** `/volume 1000` ʏᴀ ʙᴜᴛᴛᴏɴꜱ ꜱᴇ ᴠᴏʟᴜᴍᴇ ꜱᴇᴛ ᴋᴀʀᴇɪɴ (`100` = 1x, `1000` = 10x).\n"
+    "> 3️⃣ **3 ᴘʀᴇꜱᴇᴛꜱ:** `/preset deep_loud`, `/preset warm_clear`, ʏᴀ `/preset soft_deep`.\n"
+    "> 4️⃣ **ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ:** `/login` → ᴘʜᴏɴᴇ → ᴏᴛᴘ → (2ꜰᴀ). `/accounts` ꜱᴇ ʟɪꜱᴛ ᴅᴇᴋʜᴇɪɴ.\n"
+    "> 5️⃣ **ᴠᴄ ꜱᴛʀᴇᴀᴍ:** ᴀᴜᴅɪᴏ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc -1001234567890` ʙʜᴇᴊᴇɪɴ; ʀᴏᴋɴᴇ ᴋᴇ ʟɪʏᴇ `/leavevc -1001234567890`."
 )
 
 
@@ -140,17 +179,18 @@ def main_buttons():
         ],
         [
             Button.inline("🎛️ ᴘʀᴇꜱᴇᴛꜱ", data=b"menu_presets"),
+            Button.inline("🔊 ᴠᴏʟᴜᴍᴇ (0-1000)", data=b"menu_volume"),
+        ],
+        [
             Button.inline("👥 ᴀᴄᴄᴏᴜɴᴛꜱ", data=b"show_accounts"),
+            Button.inline("🔐 ʟᴏɢɪɴ", data=b"start_login"),
         ],
         [
             Button.inline("🎙️ ᴠᴏɪᴄᴇ ᴏɴ", data=b"voice_on"),
             Button.inline("🔇 ᴠᴏɪᴄᴇ ᴏꜰꜰ", data=b"voice_off"),
         ],
         [
-            Button.inline("🔐 ʟᴏɢɪɴ", data=b"start_login"),
             Button.url("📢 ᴜᴘᴅᴀᴛᴇ", config.UPDATE_CHANNEL),
-        ],
-        [
             Button.url("💬 ꜱᴜᴘᴘᴏʀᴛ", config.SUPPORT_CHAT),
         ],
     ]
@@ -159,11 +199,30 @@ def main_buttons():
 def preset_buttons():
     return [
         [
-            Button.inline("ᴅᴇᴇᴘ + ʟᴏᴜᴅ", data=b"set_preset:deep_loud"),
-            Button.inline("ᴡᴀʀᴍ + ᴄʟᴇᴀʀ", data=b"set_preset:warm_clear"),
+            Button.inline("ʀᴇᴀʟ ʙʜᴀʀɪ", data=b"set_preset:deep_loud"),
+            Button.inline("ᴄʟᴇᴀʀ ʙᴀʀɪᴛᴏɴᴇ", data=b"set_preset:warm_clear"),
         ],
         [
-            Button.inline("ꜱᴏꜰᴛ ᴅᴇᴇᴘ", data=b"set_preset:soft_deep"),
+            Button.inline("ʜᴇᴀᴠʏ ᴄʜᴇꜱᴛ", data=b"set_preset:soft_deep"),
+        ],
+    ]
+
+
+def volume_buttons(current_vol: int):
+    return [
+        [
+            Button.inline("🔇 0", data=b"set_vol:0"),
+            Button.inline("100", data=b"set_vol:100"),
+            Button.inline("300", data=b"set_vol:300"),
+        ],
+        [
+            Button.inline("600", data=b"set_vol:600"),
+            Button.inline("850", data=b"set_vol:850"),
+            Button.inline("🔥 1000", data=b"set_vol:1000"),
+        ],
+        [
+            Button.inline("➖ -100", data=f"step_vol:{max(0, current_vol - 100)}".encode()),
+            Button.inline("➕ +100", data=f"step_vol:{min(1000, current_vol + 100)}".encode()),
         ],
     ]
 
@@ -174,14 +233,25 @@ login_states: dict[int, dict] = {}
 
 def format_presets_text(uid: int) -> str:
     current = get_user_preset(uid)
-    lines = [f"🎛️ **3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ** (ᴀᴄᴛɪᴠᴇ: `{current}`)\n"]
+    vol = get_user_volume(uid)
+    lines = [f"🎛️ **3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ** (ᴀᴄᴛɪᴠᴇ: `{current}` | ᴠᴏʟ: `{vol}/1000`)\n"]
     for name, cfg in config.VOICE_PRESETS.items():
         mark = "✅ " if name == current else ""
         lines.append(
-            f"> {mark}`{name}` — **{cfg['label']}** (`{cfg['pitch']}x` ᴘɪᴛᴄʜ, `{cfg['volume']}x` ᴠᴏʟ)"
+            f"> {mark}`{name}` — **{cfg['label']}** (`{cfg['pitch']}x` ᴘɪᴛᴄʜ, `{cfg['volume']}x` ʙᴀꜱᴇ)"
         )
     lines.append("\n> ʙᴀᴅᴀʟɴᴇ ᴋᴇ ʟɪʏᴇ ʙᴜᴛᴛᴏɴ ᴅᴀʙᴀᴇɪɴ ʏᴀ `/preset <name>` ʙʜᴇᴊᴇɪɴ.")
     return "\n".join(lines)
+
+
+def format_volume_text(uid: int) -> str:
+    vol = get_user_volume(uid)
+    mult = round(vol / 100.0, 2)
+    return (
+        "🔊 **ᴠᴏʟᴜᴍᴇ ᴀᴅᴊᴜꜱᴛᴍᴇɴᴛ (`0 - 1000`)**\n\n"
+        f"> 📊 **ᴄᴜʀʀᴇɴᴛ ᴠᴏʟᴜᴍᴇ:** `{vol}` / `1000` (`{mult}x`)\n"
+        "> 💡 **ᴄᴜꜱᴛᴏᴍ ᴠᴀʟᴜᴇ:** `/volume 750` ʙʜᴇᴊᴇɪɴ ʏᴀ ɴᴇᴇᴄʜᴇ ʙᴜᴛᴛᴏɴ ᴅᴀʙᴀᴇɪɴ."
+    )
 
 
 def format_accounts_list() -> str:
@@ -256,6 +326,27 @@ async def preset_cmd(event):
         await event.respond(f"❌ ɢᴀʟᴀᴛ ᴘʀᴇꜱᴇᴛ. ᴜꜱᴇ ᴋᴀʀᴇɪɴ: {valid}")
 
 
+@bot.on(events.NewMessage(pattern=r"^/volume(?:\s+(-?\d+))?$"))
+async def volume_cmd(event):
+    uid = event.sender_id
+    raw_val = event.pattern_match.group(1)
+
+    if raw_val is None:
+        await event.respond(format_volume_text(uid), buttons=volume_buttons(get_user_volume(uid)))
+        return
+
+    val = int(raw_val)
+    if val < config.MIN_VOLUME or val > config.MAX_VOLUME:
+        await event.respond(f"❌ **ᴠᴏʟᴜᴍᴇ `0` ꜱᴇ `1000` ᴋᴇ ʙᴇᴇᴄʜ ʜᴏɴᴀ ᴄʜᴀʜɪʏᴇ.**")
+        return
+
+    saved = set_user_volume(uid, val)
+    await event.respond(
+        f"🔊 **ᴠᴏʟᴜᴍᴇ ꜱᴇᴛ:** `{saved}` / `1000` (`{round(saved / 100.0, 2)}x`)",
+        buttons=volume_buttons(saved),
+    )
+
+
 @bot.on(events.NewMessage(pattern=r"^/voiceon$"))
 async def voice_on_cmd(event):
     set_voice_enabled(event.sender_id, True)
@@ -286,10 +377,12 @@ async def status_cmd(event):
     v_state = "ᴏɴ 🎙️" if is_voice_enabled(uid) else "ᴏꜰꜰ 🔇"
     l_state = "ʟᴏɢɢᴇᴅ ɪɴ ✅" if logged_in else "ɴᴏᴛ ʟᴏɢɢᴇᴅ ɪɴ ❌"
     p_state = get_user_preset(uid)
+    vol_state = get_user_volume(uid)
     await event.respond(
         "📊 **ᴀᴘɴᴀ ꜱᴛᴀᴛᴜꜱ**\n\n"
         f"> 🎙️ ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ: **{v_state}**\n"
         f"> 🎛️ ᴘʀᴇꜱᴇᴛ: `{p_state}`\n"
+        f"> 🔊 ᴠᴏʟᴜᴍᴇ: `{vol_state}` / `1000`\n"
         f"> 🔐 ᴀᴄᴄᴏᴜɴᴛ: **{l_state}**"
     )
 
@@ -342,11 +435,18 @@ async def joinvc_cmd(event):
         return
 
     preset_name = get_user_preset(uid)
+    vol_level = get_user_volume(uid)
     filtered_path = os.path.join(config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(chat_id)}.mp3")
     msg = await event.respond("🎙️ **ᴠᴄ ᴍᴇɪɴ ᴊᴏɪɴ ᴀᴜʀ ꜱᴛʀᴇᴀᴍ ꜱᴛᴀʀᴛ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**")
 
     try:
-        apply_voice_preset(audio_source, filtered_path, preset_name=preset_name, output_format="mp3")
+        apply_voice_preset(
+            audio_source,
+            filtered_path,
+            preset_name=preset_name,
+            output_format="mp3",
+            volume_level=vol_level,
+        )
         await vc_manager.join_and_stream(
             uid=uid,
             session_string=user_info["session_string"],
@@ -356,7 +456,8 @@ async def joinvc_cmd(event):
         await msg.edit(
             f"✅ **ᴠᴄ ꜱᴛʀᴇᴀᴍ ʟɪᴠᴇ**\n\n"
             f"> 🆔 **ᴄʜᴀᴛ:** `{chat_id}`\n"
-            f"> 🎛️ **ᴘʀᴇꜱᴇᴛ:** `{preset_name}`"
+            f"> 🎛️ **ᴘʀᴇꜱᴇᴛ:** `{preset_name}`\n"
+            f"> 🔊 **ᴠᴏʟᴜᴍᴇ:** `{vol_level}` / `1000`"
         )
     except Exception as e:
         if os.path.exists(filtered_path):
@@ -400,6 +501,9 @@ async def callback_handler(event):
     elif data == b"menu_presets":
         await event.answer("Presets")
         await event.respond(format_presets_text(uid), buttons=preset_buttons())
+    elif data == b"menu_volume":
+        await event.answer("Volume")
+        await event.respond(format_volume_text(uid), buttons=volume_buttons(get_user_volume(uid)))
     elif data.startswith(b"set_preset:"):
         pname = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
         if set_user_preset(uid, pname):
@@ -407,6 +511,17 @@ async def callback_handler(event):
             await event.respond(f"✅ **ᴘʀᴇꜱᴇᴛ ꜱᴇᴛ:** `{pname}`")
         else:
             await event.answer("Invalid preset", alert=True)
+    elif data.startswith(b"set_vol:") or data.startswith(b"step_vol:"):
+        raw_num = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
+        try:
+            saved = set_user_volume(uid, int(raw_num))
+            await event.answer(f"Volume: {saved}/1000")
+            try:
+                await event.edit(format_volume_text(uid), buttons=volume_buttons(saved))
+            except Exception:
+                await event.respond(format_volume_text(uid), buttons=volume_buttons(saved))
+        except Exception:
+            await event.answer("Invalid volume", alert=True)
     elif data == b"voice_on":
         set_voice_enabled(uid, True)
         await event.answer("Voice Changer ON")
@@ -519,15 +634,16 @@ async def message_router(event):
             return
 
         preset_name = get_user_preset(uid)
+        vol_level = get_user_volume(uid)
         in_file = os.path.join(config.TEMP_AUDIO_DIR, f"in_{uid}_{event.id}.ogg")
         out_file = os.path.join(config.TEMP_AUDIO_DIR, f"out_{uid}_{event.id}.ogg")
         try:
             await event.download_media(file=in_file)
-            apply_voice_preset(in_file, out_file, preset_name=preset_name)
+            apply_voice_preset(in_file, out_file, preset_name=preset_name, volume_level=vol_level)
             await event.respond(
                 file=out_file,
                 voice_note=bool(event.voice),
-                caption=f"🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ** (`{preset_name}`)",
+                caption=f"🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ** (`{preset_name}` | ᴠᴏʟ: `{vol_level}/1000`)",
             )
         except Exception as e:
             await event.respond(f"❌ ᴀᴜᴅɪᴏ ᴘʀᴏᴄᴇꜱꜱ ᴇʀʀᴏʀ: `{e}`")
