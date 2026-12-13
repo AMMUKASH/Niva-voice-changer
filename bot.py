@@ -120,9 +120,9 @@ def run_ffmpeg_sync(
     preset = config.VOICE_PRESETS.get(preset_name) or config.VOICE_PRESETS[config.DEFAULT_PRESET]
     pitch = float(preset["pitch"])
     preset_vol = float(preset["volume"])
-    highpass = max(40, int(preset.get("highpass", 65)))
+    highpass = max(85, int(preset.get("highpass", 90)))
     lowpass = max(12000, int(preset.get("lowpass", 15000)))
-    bass_gain = float(preset.get("bass_gain", 5.0))
+    bass_gain = float(preset.get("bass_gain", 4.5))
     use_echo = bool(preset.get("echo", False))
 
     level = (
@@ -130,7 +130,8 @@ def run_ffmpeg_sync(
         if volume_level is None
         else max(config.MIN_VOLUME, min(config.MAX_VOLUME, int(volume_level)))
     )
-    user_mult = level / 100.0
+    # Phone-mic style strong boost: 100 = 2.0x, 1000 = 20.0x, 2000 = 40.0x
+    user_mult = (level / 100.0) * 2.0
     final_vol = round(preset_vol * user_mult, 3)
 
     shifted_rate = int(config.SAMPLE_RATE * pitch)
@@ -142,12 +143,11 @@ def run_ffmpeg_sync(
         f"atempo={tempo:.4f}",
         f"highpass=f={highpass}",
         f"equalizer=f=150:width_type=o:width=1.2:g={bass_gain}",
-        f"equalizer=f=3200:width_type=o:width=1.5:g=3.0",
+        "equalizer=f=2600:width_type=o:width=1.5:g=5.0",
         f"lowpass=f={lowpass}",
-        "loudnorm=I=-12:TP=-1.0:LRA=7",
-        "acompressor=threshold=-16dB:ratio=3.5:attack=10:release=100",
+        "acompressor=threshold=-26dB:ratio=8:attack=3:release=60",
         f"volume={final_vol}",
-        "alimiter=limit=0.98:attack=3:release=40",
+        "alimiter=limit=0.995:attack=1:release=25",
     ]
     if use_echo:
         filters.append("aecho=0.8:0.7:35:0.15")
@@ -820,7 +820,11 @@ async def message_router(event):
 
             in_file = os.path.join(config.TEMP_AUDIO_DIR, f"in_{uid}_{event.id}.ogg")
             out_ogg = os.path.join(config.TEMP_AUDIO_DIR, f"out_{uid}_{event.id}.ogg")
-            out_mp3 = os.path.join(config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(target_chat)}.mp3") if target_chat else None
+            out_mp3 = (
+                os.path.join(config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(target_chat)}.mp3")
+                if target_chat
+                else None
+            )
 
             try:
                 await event.download_media(file=in_file)
