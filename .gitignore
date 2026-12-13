@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.session
+*.session-journal
+sessions.json
+settings.json
+temp_audio/
