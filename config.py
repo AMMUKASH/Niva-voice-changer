@@ -14,32 +14,40 @@ START_IMG = "https://files.catbox.moe/dyrbu4.jpg"
 
 SAMPLE_RATE = 48000
 
-# 3 strong DSP presets (real aawaz se clearly alag; koi real/AI voice cloning nahi)
+# Volume scale: 0 se 1000 (100 = 1.0x normal, 1000 = 10.0x full loud)
+MIN_VOLUME = 0
+MAX_VOLUME = 1000
+DEFAULT_VOLUME_LEVEL = 600
+
+# 3 bhari (real/deep) DSP presets — bina echo aur full loud boost ke saath
 DEFAULT_PRESET = "deep_loud"
 VOICE_PRESETS = {
     "deep_loud": {
-        "label": "ʜᴇᴀᴠʏ ᴅᴇᴇᴘ + ʟᴏᴜᴅ",
-        "pitch": 0.62,
-        "volume": 1.85,
-        "highpass": 55,
-        "lowpass": 3200,
-        "echo": True,
+        "label": "ʀᴇᴀʟ ʙʜᴀʀɪ (ᴅᴇᴇᴘ)",
+        "pitch": 0.80,
+        "volume": 2.20,
+        "highpass": 65,
+        "lowpass": 3400,
+        "bass_gain": 6.0,
+        "echo": False,
     },
     "warm_clear": {
-        "label": "ꜱʜɪꜰᴛᴇᴅ + ʙʀɪɢʜᴛ",
-        "pitch": 1.25,
-        "volume": 1.60,
-        "highpass": 120,
-        "lowpass": 4500,
+        "label": "ᴄʟᴇᴀʀ ʙᴀʀɪᴛᴏɴᴇ",
+        "pitch": 0.86,
+        "volume": 2.00,
+        "highpass": 75,
+        "lowpass": 3600,
+        "bass_gain": 4.5,
         "echo": False,
     },
     "soft_deep": {
-        "label": "ᴜʟᴛʀᴀ ʙᴀꜱꜱ",
-        "pitch": 0.56,
-        "volume": 1.75,
-        "highpass": 50,
-        "lowpass": 2900,
-        "echo": True,
+        "label": "ʜᴇᴀᴠʏ ᴄʜᴇꜱᴛ ᴠᴏɪᴄᴇ",
+        "pitch": 0.76,
+        "volume": 2.30,
+        "highpass": 60,
+        "lowpass": 3200,
+        "bass_gain": 7.0,
+        "echo": False,
     },
 }
 
