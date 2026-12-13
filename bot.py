@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 from aiohttp import web
 from telethon import Button, TelegramClient, events
@@ -12,6 +13,16 @@ import config
 from vc_manager import vc_manager
 
 os.makedirs(config.TEMP_AUDIO_DIR, exist_ok=True)
+
+
+def cleanup_temp_file(path: str | None) -> None:
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
 
 
 def load_json(path: str, default: dict) -> dict:
@@ -26,8 +37,13 @@ def load_json(path: str, default: dict) -> dict:
 
 
 def save_json(path: str, data: dict) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    tmp_path = f"{path}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    except Exception:
+        cleanup_temp_file(tmp_path)
 
 
 def get_user_cfg(uid: int) -> dict:
@@ -80,7 +96,21 @@ def set_user_volume(uid: int, level: int) -> int:
     return clamped
 
 
-def apply_voice_preset(
+def get_user_target_group(uid: int) -> int | None:
+    raw = get_user_cfg(uid).get("target_group")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except Exception:
+        return None
+
+
+def set_user_target_group(uid: int, chat_id: int | None) -> None:
+    update_user_cfg(uid, "target_group", chat_id)
+
+
+def run_ffmpeg_sync(
     input_path: str,
     output_path: str,
     preset_name: str = config.DEFAULT_PRESET,
@@ -90,15 +120,16 @@ def apply_voice_preset(
     preset = config.VOICE_PRESETS.get(preset_name) or config.VOICE_PRESETS[config.DEFAULT_PRESET]
     pitch = float(preset["pitch"])
     preset_vol = float(preset["volume"])
-    highpass = int(preset["highpass"])
-    lowpass = int(preset["lowpass"])
+    highpass = max(40, int(preset.get("highpass", 65)))
+    lowpass = max(12000, int(preset.get("lowpass", 15000)))
     bass_gain = float(preset.get("bass_gain", 5.0))
     use_echo = bool(preset.get("echo", False))
 
-    level = config.DEFAULT_VOLUME_LEVEL if volume_level is None else max(
-        config.MIN_VOLUME, min(config.MAX_VOLUME, int(volume_level))
+    level = (
+        config.DEFAULT_VOLUME_LEVEL
+        if volume_level is None
+        else max(config.MIN_VOLUME, min(config.MAX_VOLUME, int(volume_level)))
     )
-    # 100 = 1.0x, 600 = 6.0x, 1000 = 10.0x
     user_mult = level / 100.0
     final_vol = round(preset_vol * user_mult, 3)
 
@@ -110,35 +141,52 @@ def apply_voice_preset(
         f"aresample={config.SAMPLE_RATE}",
         f"atempo={tempo:.4f}",
         f"highpass=f={highpass}",
-        f"equalizer=f=180:width_type=o:width=1.2:g={bass_gain}",
+        f"equalizer=f=150:width_type=o:width=1.2:g={bass_gain}",
+        f"equalizer=f=3200:width_type=o:width=1.5:g=3.0",
         f"lowpass=f={lowpass}",
-        "acompressor=threshold=-16dB:ratio=4:attack=10:release=100",
+        "loudnorm=I=-12:TP=-1.0:LRA=7",
+        "acompressor=threshold=-16dB:ratio=3.5:attack=10:release=100",
         f"volume={final_vol}",
-        "alimiter=limit=0.98:attack=5:release=50",
+        "alimiter=limit=0.98:attack=3:release=40",
     ]
     if use_echo:
         filters.append("aecho=0.8:0.7:35:0.15")
 
-    filter_chain = ",".join(filters)
-
-    cmd = ["ffmpeg", "-y", "-i", input_path, "-af", filter_chain]
+    cmd = ["ffmpeg", "-y", "-i", input_path, "-af", ",".join(filters)]
     if output_format == "mp3":
-        cmd.extend(["-f", "mp3"])
+        cmd.extend(["-b:a", "192k", "-f", "mp3"])
     else:
-        cmd.extend(["-c:a", "libopus", "-b:a", "64k"])
+        cmd.extend(["-c:a", "libopus", "-b:a", "128k"])
     cmd.append(output_path)
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         err_tail = (proc.stderr or "").strip().splitlines()[-3:]
         raise RuntimeError(" | ".join(err_tail) if err_tail else "ffmpeg failed")
 
 
+async def apply_voice_preset(
+    input_path: str,
+    output_path: str,
+    preset_name: str = config.DEFAULT_PRESET,
+    output_format: str | None = None,
+    volume_level: int | None = None,
+) -> None:
+    await asyncio.to_thread(
+        run_ffmpeg_sync,
+        input_path,
+        output_path,
+        preset_name,
+        output_format,
+        volume_level,
+    )
+
+
 START_CAPTION = (
     "🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ ʙᴏᴛ**\n\n"
-    "> ✨ ꜰᴜʟʟ ʟᴏᴜᴅ + ʀᴇᴀʟ ʙʜᴀʀɪ ᴅꜱᴘ ᴘʀᴇꜱᴇᴛꜱ\n"
-    "> 🔊 ᴠᴏʟᴜᴍᴇ ᴄᴏɴᴛʀᴏʟ (`0 - 1000`)\n"
-    "> 🔐 ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ & ᴠᴄ ꜱᴛʀᴇᴀᴍ\n\n"
+    "> ⚡ ꜰᴀꜱᴛ ᴠᴄ ᴊᴏɪɴ + ᴄʀᴀꜱʜ-ꜱᴀꜰᴇ ʀᴜɴᴛɪᴍᴇ\n"
+    "> 🔊 ᴠᴏʟᴜᴍᴇ ᴄᴏɴᴛʀᴏʟ (`0 - 2000`) & 3 ʙʜᴀʀɪ ᴘʀᴇꜱᴇᴛꜱ\n"
+    "> 🎯 `/setgroup` & `/leavegroup` ꜰᴏʀ ᴀᴜᴛᴏ-ᴠᴄ ᴘʟᴀʏ\n\n"
     f"👑 **ᴏᴡɴᴇʀ:** {config.OWNER_USERNAME}\n"
     f"📢 **ᴜᴘᴅᴀᴛᴇ:** [ᴄʟɪᴄᴋ ʜᴇʀᴇ]({config.UPDATE_CHANNEL})\n"
     f"💬 **ꜱᴜᴘᴘᴏʀᴛ:** [ᴄʟɪᴄᴋ ʜᴇʀᴇ]({config.SUPPORT_CHAT})"
@@ -150,24 +198,23 @@ HELP_MENU_TEXT = (
     "> 🔹 `/help` — ᴀʟʟ ᴄᴏᴍᴍᴀɴᴅꜱ ʟɪꜱᴛ\n"
     "> 🔹 `/guide` — ᴄᴏᴍᴘʟᴇᴛᴇ ᴜꜱᴀɢᴇ ɢᴜɪᴅᴇ\n"
     "> 🔹 `/preset` — 3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ ᴄʜᴜɴᴇɪɴ\n"
-    "> 🔹 `/volume <0-1000>` — ᴠᴏʟᴜᴍᴇ ᴀᴅᴊᴜꜱᴛ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/voiceon` — ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/voiceoff` — ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏꜰꜰ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/login` — ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ꜱᴛᴀʀᴛ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/accounts` — ʟᴏɢɢᴇᴅ-ɪɴ ᴀᴄᴄᴏᴜɴᴛꜱ ᴅᴇᴋʜᴇɪɴ\n"
-    "> 🔹 `/status` — ᴀᴘɴᴀ ꜱᴛᴀᴛᴜꜱ ᴄʜᴇᴄᴋ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/logout` — ᴀᴘɴᴀ ꜱᴇꜱꜱɪᴏɴ ʜᴀᴛᴀʏᴇɪɴ\n"
-    "> 🔹 `/joinvc <chat_id>` — ᴠᴄ ᴍᴇɪɴ ᴀᴜᴅɪᴏ ꜱᴛʀᴇᴀᴍ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/leavevc <chat_id>` — ᴠᴄ ꜱᴇ ʟᴇᴀᴠᴇ ᴋᴀʀᴇɪɴ"
+    "> 🔹 `/volume <0-2000>` — ᴠᴏʟᴜᴍᴇ ᴀᴅᴊᴜꜱᴛ ᴋᴀʀᴇɪɴ\n"
+    "> 🔹 `/setgroup <chat_id>` — ᴛᴀʀɢᴇᴛ ɢʀᴏᴜᴘ ꜱᴇᴛ ᴋᴀʀᴇɪɴ\n"
+    "> 🔹 `/leavegroup` — ɢʀᴏᴜᴘ ᴠᴄ ꜱᴇ ʟᴇᴀᴠᴇ & ᴄʟᴇᴀʀ\n"
+    "> 🔹 `/joinvc [chat_id]` — ᴠᴄ ᴍᴇɪɴ ꜰᴀꜱᴛ ꜱᴛʀᴇᴀᴍ\n"
+    "> 🔹 `/leavevc [chat_id]` — ᴠᴄ ꜱᴇ ʟᴇᴀᴠᴇ\n"
+    "> 🔹 `/livevc <chat_id> <url>` — ʟɪᴠᴇ ꜱᴛʀᴇᴀᴍ ꜱᴛᴀʀᴛ\n"
+    "> 🔹 `/stoplive [chat_id]` — ʟɪᴠᴇ ꜱᴛʀᴇᴀᴍ ꜱᴛᴏᴘ\n"
+    "> 🔹 `/voiceon` & `/voiceoff` — ᴠᴏɪᴄᴇ ꜰɪʟᴛᴇʀ ᴏɴ/ᴏꜰꜰ\n"
+    "> 🔹 `/login`, `/accounts`, `/status`, `/logout`"
 )
 
 GUIDE_TEXT = (
     "📘 **ᴄᴏᴍᴘʟᴇᴛᴇ ɢᴜɪᴅᴇ**\n\n"
-    "> 1️⃣ **ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ:** ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ **ᴏɴ** ʜᴏɴᴇ ᴘᴀʀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ᴀᴘᴋᴇ ꜱᴇʟᴇᴄᴛᴇᴅ ᴘʀᴇꜱᴇᴛ + ᴠᴏʟᴜᴍᴇ ꜱᴇ ᴘʀᴏᴄᴇꜱꜱ ʜᴏɢᴀ.\n"
-    "> 2️⃣ **ᴠᴏʟᴜᴍᴇ (`0 - 1000`):** `/volume 1000` ʏᴀ ʙᴜᴛᴛᴏɴꜱ ꜱᴇ ᴠᴏʟᴜᴍᴇ ꜱᴇᴛ ᴋᴀʀᴇɪɴ (`100` = 1x, `1000` = 10x).\n"
-    "> 3️⃣ **3 ᴘʀᴇꜱᴇᴛꜱ:** `/preset deep_loud`, `/preset warm_clear`, ʏᴀ `/preset soft_deep`.\n"
-    "> 4️⃣ **ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ:** `/login` → ᴘʜᴏɴᴇ → ᴏᴛᴘ → (2ꜰᴀ). `/accounts` ꜱᴇ ʟɪꜱᴛ ᴅᴇᴋʜᴇɪɴ.\n"
-    "> 5️⃣ **ᴠᴄ ꜱᴛʀᴇᴀᴍ:** ᴀᴜᴅɪᴏ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc -1001234567890` ʙʜᴇᴊᴇɪɴ; ʀᴏᴋɴᴇ ᴋᴇ ʟɪʏᴇ `/leavevc -1001234567890`."
+    "> 1️⃣ **ɢʀᴏᴜᴘ ꜱᴇᴛ ᴋᴀʀᴇɪɴ:** `/setgroup -1001234567890` ʙʜᴇᴊᴇɪɴ (ʏᴀ ɢʀᴏᴜᴘ ᴍᴇɪɴ `/setgroup`).\n"
+    "> 2️⃣ **ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ:** ᴀʙ ᴊᴏ ʙʜɪ ᴠᴏɪᴄᴇ/ᴀᴜᴅɪᴏ ʙʜᴇᴊᴇɴɢᴇ, ᴡᴏ ᴘʀᴏᴄᴇꜱꜱ ʜᴏᴋᴀʀ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ ꜱᴀᴠᴇᴅ ɢʀᴏᴜᴘ ᴋɪ ᴠᴄ ᴍᴇɪɴ ᴘʟᴀʏ ʜᴏɢᴀ.\n"
+    "> 3️⃣ **ɢʀᴏᴜᴘ ʙᴀᴅᴀʟɴᴀ / ʟᴇᴀᴠᴇ:** ɴᴀʏᴇ ɢʀᴏᴜᴘ ᴋᴇ ʟɪʏᴇ `/setgroup <new_id>` ᴀᴜʀ ɴɪᴋᴀʟɴᴇ ᴋᴇ ʟɪʏᴇ `/leavegroup`.\n"
+    "> 4️⃣ **ᴠᴏʟᴜᴍᴇ (`0-2000`):** `/volume 1500` ʏᴀ ʙᴜᴛᴛᴏɴꜱ ꜱᴇ ᴀᴅᴊᴜꜱᴛ ᴋᴀʀᴇɪɴ."
 )
 
 
@@ -179,7 +226,7 @@ def main_buttons():
         ],
         [
             Button.inline("🎛️ ᴘʀᴇꜱᴇᴛꜱ", data=b"menu_presets"),
-            Button.inline("🔊 ᴠᴏʟᴜᴍᴇ (0-1000)", data=b"menu_volume"),
+            Button.inline("🔊 ᴠᴏʟᴜᴍᴇ (0-2000)", data=b"menu_volume"),
         ],
         [
             Button.inline("👥 ᴀᴄᴄᴏᴜɴᴛꜱ", data=b"show_accounts"),
@@ -213,16 +260,16 @@ def volume_buttons(current_vol: int):
         [
             Button.inline("🔇 0", data=b"set_vol:0"),
             Button.inline("100", data=b"set_vol:100"),
-            Button.inline("300", data=b"set_vol:300"),
+            Button.inline("500", data=b"set_vol:500"),
         ],
         [
-            Button.inline("600", data=b"set_vol:600"),
-            Button.inline("850", data=b"set_vol:850"),
-            Button.inline("🔥 1000", data=b"set_vol:1000"),
+            Button.inline("1000", data=b"set_vol:1000"),
+            Button.inline("1500", data=b"set_vol:1500"),
+            Button.inline("🔥 2000", data=b"set_vol:2000"),
         ],
         [
-            Button.inline("➖ -100", data=f"step_vol:{max(0, current_vol - 100)}".encode()),
-            Button.inline("➕ +100", data=f"step_vol:{min(1000, current_vol + 100)}".encode()),
+            Button.inline("➖ -200", data=f"step_vol:{max(0, current_vol - 200)}".encode()),
+            Button.inline("➕ +200", data=f"step_vol:{min(2000, current_vol + 200)}".encode()),
         ],
     ]
 
@@ -234,7 +281,7 @@ login_states: dict[int, dict] = {}
 def format_presets_text(uid: int) -> str:
     current = get_user_preset(uid)
     vol = get_user_volume(uid)
-    lines = [f"🎛️ **3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ** (ᴀᴄᴛɪᴠᴇ: `{current}` | ᴠᴏʟ: `{vol}/1000`)\n"]
+    lines = [f"🎛️ **3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ** (ᴀᴄᴛɪᴠᴇ: `{current}` | ᴠᴏʟ: `{vol}/{config.MAX_VOLUME}`)\n"]
     for name, cfg in config.VOICE_PRESETS.items():
         mark = "✅ " if name == current else ""
         lines.append(
@@ -248,9 +295,9 @@ def format_volume_text(uid: int) -> str:
     vol = get_user_volume(uid)
     mult = round(vol / 100.0, 2)
     return (
-        "🔊 **ᴠᴏʟᴜᴍᴇ ᴀᴅᴊᴜꜱᴛᴍᴇɴᴛ (`0 - 1000`)**\n\n"
-        f"> 📊 **ᴄᴜʀʀᴇɴᴛ ᴠᴏʟᴜᴍᴇ:** `{vol}` / `1000` (`{mult}x`)\n"
-        "> 💡 **ᴄᴜꜱᴛᴏᴍ ᴠᴀʟᴜᴇ:** `/volume 750` ʙʜᴇᴊᴇɪɴ ʏᴀ ɴᴇᴇᴄʜᴇ ʙᴜᴛᴛᴏɴ ᴅᴀʙᴀᴇɪɴ."
+        f"🔊 **ᴠᴏʟᴜᴍᴇ ᴀᴅᴊᴜꜱᴛᴍᴇɴᴛ (`0 - {config.MAX_VOLUME}`)**\n\n"
+        f"> 📊 **ᴄᴜʀʀᴇɴᴛ ᴠᴏʟᴜᴍᴇ:** `{vol}` / `{config.MAX_VOLUME}` (`{mult}x`)\n"
+        "> 💡 **ᴄᴜꜱᴛᴏᴍ ᴠᴀʟᴜᴇ:** `/volume 1500` ʙʜᴇᴊᴇɪɴ ʏᴀ ɴᴇᴇᴄʜᴇ ʙᴜᴛᴛᴏɴ ᴅᴀʙᴀᴇɪɴ."
     )
 
 
@@ -289,6 +336,58 @@ async def begin_login_flow(uid: int, reply_func):
         "🔐 **ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ**\n\n"
         "> ᴀᴘɴᴀ ᴘʜᴏɴᴇ ɴᴜᴍʙᴇʀ ᴄᴏᴜɴᴛʀʏ ᴄᴏᴅᴇ ᴋᴇ ꜱᴀᴀᴛʜ ʙʜᴇᴊᴇɪɴ (ᴊᴀɪꜱᴇ `+919876543210`)."
     )
+
+
+async def stream_audio_to_vc(
+    event,
+    uid: int,
+    chat_id: int,
+    audio_source: str,
+    downloaded_temp: str | None = None,
+    precomputed_mp3: str | None = None,
+):
+    sessions = load_json(config.SESSIONS_FILE, {})
+    user_info = sessions.get(str(uid))
+    if not user_info or not user_info.get("session_string"):
+        await event.respond("⚠️ **ᴘᴇʜʟᴇ `/login` ꜱᴇ ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ᴋᴀʀᴇɪɴ.**")
+        cleanup_temp_file(downloaded_temp)
+        cleanup_temp_file(precomputed_mp3)
+        return
+
+    preset_name = get_user_preset(uid)
+    vol_level = get_user_volume(uid)
+    filtered_path = precomputed_mp3 or os.path.join(
+        config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(chat_id)}.mp3"
+    )
+    status_msg = await event.respond("⚡ **ᴠᴄ ᴍᴇɪɴ ꜰᴀꜱᴛ ᴊᴏɪɴ ᴀᴜʀ ꜱᴛʀᴇᴀᴍ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**")
+
+    try:
+        if not precomputed_mp3:
+            await apply_voice_preset(
+                audio_source,
+                filtered_path,
+                preset_name=preset_name,
+                output_format="mp3",
+                volume_level=vol_level,
+            )
+
+        await vc_manager.join_and_stream(
+            uid=uid,
+            session_string=user_info["session_string"],
+            chat_id=chat_id,
+            audio_source=filtered_path,
+        )
+        await status_msg.edit(
+            f"✅ **ᴠᴄ ꜱᴛʀᴇᴀᴍ ʟɪᴠᴇ**\n\n"
+            f"> 🆔 **ɢʀᴏᴜᴘ:** `{chat_id}`\n"
+            f"> 🎛️ **ᴘʀᴇꜱᴇᴛ:** `{preset_name}`\n"
+            f"> 🔊 **ᴠᴏʟᴜᴍᴇ:** `{vol_level}` / `{config.MAX_VOLUME}`"
+        )
+    except Exception as e:
+        cleanup_temp_file(filtered_path)
+        await status_msg.edit(f"❌ **ᴠᴄ ꜱᴛʀᴇᴀᴍ ꜰᴀɪʟ ʜᴜᴀ:** `{e}`")
+    finally:
+        cleanup_temp_file(downloaded_temp)
 
 
 @bot.on(events.NewMessage(pattern=r"^/start$"))
@@ -337,14 +436,55 @@ async def volume_cmd(event):
 
     val = int(raw_val)
     if val < config.MIN_VOLUME or val > config.MAX_VOLUME:
-        await event.respond(f"❌ **ᴠᴏʟᴜᴍᴇ `0` ꜱᴇ `1000` ᴋᴇ ʙᴇᴇᴄʜ ʜᴏɴᴀ ᴄʜᴀʜɪʏᴇ.**")
+        await event.respond(f"❌ **ᴠᴏʟᴜᴍᴇ `{config.MIN_VOLUME}` ꜱᴇ `{config.MAX_VOLUME}` ᴋᴇ ʙᴇᴇᴄʜ ʜᴏɴᴀ ᴄʜᴀʜɪʏᴇ.**")
         return
 
     saved = set_user_volume(uid, val)
     await event.respond(
-        f"🔊 **ᴠᴏʟᴜᴍᴇ ꜱᴇᴛ:** `{saved}` / `1000` (`{round(saved / 100.0, 2)}x`)",
+        f"🔊 **ᴠᴏʟᴜᴍᴇ ꜱᴇᴛ:** `{saved}` / `{config.MAX_VOLUME}` (`{round(saved / 100.0, 2)}x`)",
         buttons=volume_buttons(saved),
     )
+
+
+@bot.on(events.NewMessage(pattern=r"^/setgroup(?:\s+(-?\d+))?$"))
+async def setgroup_cmd(event):
+    uid = event.sender_id
+    raw_chat = event.pattern_match.group(1)
+    chat_id = int(raw_chat) if raw_chat else event.chat_id
+
+    if chat_id == uid:
+        await event.respond("❌ **ɢʀᴏᴜᴘ/ᴄʜᴀɴɴᴇʟ ᴄʜᴀᴛ ɪᴅ ᴅᴇɪɴ, ᴊᴀɪꜱᴇ `/setgroup -1001234567890` ʏᴀ ɢʀᴏᴜᴘ ᴋᴇ ᴀɴᴅᴀʀ `/setgroup` ʙʜᴇᴊᴇɪɴ.**")
+        return
+
+    set_user_target_group(uid, chat_id)
+
+    sessions = load_json(config.SESSIONS_FILE, {})
+    user_info = sessions.get(str(uid))
+    if user_info and user_info.get("session_string"):
+        asyncio.create_task(vc_manager.prewarm(uid, user_info["session_string"]))
+
+    await event.respond(
+        f"✅ **ᴛᴀʀɢᴇᴛ ɢʀᴏᴜᴘ ꜱᴇᴛ ʜᴏ ɢᴀʏᴀ**\n\n"
+        f"> 🆔 **ɢʀᴏᴜᴘ ɪᴅ:** `{chat_id}`\n"
+        "> ⚡ ᴀʙ ᴊᴀʙ ʙʜɪ ᴀᴜᴅɪᴏ/ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɴɢᴇ, ᴡᴏ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ ɪꜱɪ ɢʀᴏᴜᴘ ᴋɪ ᴠᴄ ᴍᴇɪɴ ᴘʟᴀʏ ʜᴏɢᴀ."
+    )
+
+
+@bot.on(events.NewMessage(pattern=r"^/leave(?:\s*group)?(?:\s+(-?\d+))?$"))
+async def leavegroup_cmd(event):
+    uid = event.sender_id
+    raw_chat = event.pattern_match.group(1)
+    saved_chat = get_user_target_group(uid)
+    chat_id = int(raw_chat) if raw_chat else (saved_chat if saved_chat else event.chat_id)
+
+    left = await vc_manager.leave_vc(uid, chat_id)
+    if saved_chat == chat_id or not raw_chat:
+        set_user_target_group(uid, None)
+
+    if left:
+        await event.respond(f"🚪 **ɢʀᴏᴜᴘ ᴠᴄ ꜱᴇ ʟᴇᴀᴠᴇ ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ (`{chat_id}`).**")
+    else:
+        await event.respond(f"ℹ️ **ᴛᴀʀɢᴇᴛ ɢʀᴏᴜᴘ ᴄʟᴇᴀʀ ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ (`{chat_id}`).**")
 
 
 @bot.on(events.NewMessage(pattern=r"^/voiceon$"))
@@ -378,11 +518,13 @@ async def status_cmd(event):
     l_state = "ʟᴏɢɢᴇᴅ ɪɴ ✅" if logged_in else "ɴᴏᴛ ʟᴏɢɢᴇᴅ ɪɴ ❌"
     p_state = get_user_preset(uid)
     vol_state = get_user_volume(uid)
+    grp_state = get_user_target_group(uid) or "ɴᴏᴛ ꜱᴇᴛ"
     await event.respond(
         "📊 **ᴀᴘɴᴀ ꜱᴛᴀᴛᴜꜱ**\n\n"
         f"> 🎙️ ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ: **{v_state}**\n"
         f"> 🎛️ ᴘʀᴇꜱᴇᴛ: `{p_state}`\n"
-        f"> 🔊 ᴠᴏʟᴜᴍᴇ: `{vol_state}` / `1000`\n"
+        f"> 🔊 ᴠᴏʟᴜᴍᴇ: `{vol_state}` / `{config.MAX_VOLUME}`\n"
+        f"> 🎯 ᴛᴀʀɢᴇᴛ ɢʀᴏᴜᴘ: `{grp_state}`\n"
         f"> 🔐 ᴀᴄᴄᴏᴜɴᴛ: **{l_state}**"
     )
 
@@ -405,18 +547,15 @@ async def logout_cmd(event):
 @bot.on(events.NewMessage(pattern=r"^/joinvc(?:\s+(-?\d+))?$"))
 async def joinvc_cmd(event):
     uid = event.sender_id
-    sessions = load_json(config.SESSIONS_FILE, {})
-    user_info = sessions.get(str(uid))
-
-    if not user_info or not user_info.get("session_string"):
-        await event.respond("⚠️ **ᴘᴇʜʟᴇ `/login` ꜱᴇ ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ᴋᴀʀᴇɪɴ.**")
-        return
-
     raw_chat = event.pattern_match.group(1)
-    chat_id = int(raw_chat) if raw_chat else event.chat_id
+    chat_id = int(raw_chat) if raw_chat else (get_user_target_group(uid) or event.chat_id)
+
     if chat_id == uid:
-        await event.respond("❌ **ɢʀᴏᴜᴘ/ᴄʜᴀɴɴᴇʟ ᴄʜᴀᴛ ɪᴅ ᴅᴇɪɴ, ᴊᴀɪꜱᴇ `/joinvc -1001234567890`.**")
+        await event.respond("❌ **ᴘᴇʜʟᴇ `/setgroup -1001234567890` ꜱᴇ ɢʀᴏᴜᴘ ꜱᴇᴛ ᴋᴀʀᴇɪɴ ʏᴀ `/joinvc -1001234567890` ʙʜᴇᴊᴇɪɴ.**")
         return
+
+    if raw_chat:
+        set_user_target_group(uid, chat_id)
 
     audio_source = config.DEFAULT_VC_AUDIO
     downloaded_temp = None
@@ -430,55 +569,18 @@ async def joinvc_cmd(event):
     if not audio_source or not os.path.exists(audio_source):
         await event.respond(
             "❌ **ᴋᴏɪ ᴀᴜᴅɪᴏ ꜱᴏᴜʀᴄᴇ ɴᴀʜɪ ᴍɪʟᴀ.**\n\n"
-            "> ᴋɪꜱɪ ᴠᴏɪᴄᴇ/ᴀᴜᴅɪᴏ ᴍᴇꜱꜱᴀɢᴇ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc <chat_id>` ʙʜᴇᴊᴇɪɴ ʏᴀ `DEFAULT_VC_AUDIO` ꜰɪʟᴇ ʀᴀᴋʜᴇɪɴ."
+            "> ᴋɪꜱɪ ᴠᴏɪᴄᴇ/ᴀᴜᴅɪᴏ ᴍᴇꜱꜱᴀɢᴇ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc` ʙʜᴇᴊᴇɪɴ ʏᴀ ꜱɪᴅʜᴀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ."
         )
         return
 
-    preset_name = get_user_preset(uid)
-    vol_level = get_user_volume(uid)
-    filtered_path = os.path.join(config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(chat_id)}.mp3")
-    msg = await event.respond("🎙️ **ᴠᴄ ᴍᴇɪɴ ᴊᴏɪɴ ᴀᴜʀ ꜱᴛʀᴇᴀᴍ ꜱᴛᴀʀᴛ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**")
-
-    try:
-        apply_voice_preset(
-            audio_source,
-            filtered_path,
-            preset_name=preset_name,
-            output_format="mp3",
-            volume_level=vol_level,
-        )
-        await vc_manager.join_and_stream(
-            uid=uid,
-            session_string=user_info["session_string"],
-            chat_id=chat_id,
-            audio_source=filtered_path,
-        )
-        await msg.edit(
-            f"✅ **ᴠᴄ ꜱᴛʀᴇᴀᴍ ʟɪᴠᴇ**\n\n"
-            f"> 🆔 **ᴄʜᴀᴛ:** `{chat_id}`\n"
-            f"> 🎛️ **ᴘʀᴇꜱᴇᴛ:** `{preset_name}`\n"
-            f"> 🔊 **ᴠᴏʟᴜᴍᴇ:** `{vol_level}` / `1000`"
-        )
-    except Exception as e:
-        if os.path.exists(filtered_path):
-            try:
-                os.remove(filtered_path)
-            except Exception:
-                pass
-        await msg.edit(f"❌ **ᴠᴄ ᴊᴏɪɴ ꜰᴀɪʟ ʜᴜᴀ:** `{e}`")
-    finally:
-        if downloaded_temp and os.path.exists(downloaded_temp):
-            try:
-                os.remove(downloaded_temp)
-            except Exception:
-                pass
+    await stream_audio_to_vc(event, uid, chat_id, audio_source, downloaded_temp)
 
 
 @bot.on(events.NewMessage(pattern=r"^/leavevc(?:\s+(-?\d+))?$"))
 async def leavevc_cmd(event):
     uid = event.sender_id
     raw_chat = event.pattern_match.group(1)
-    chat_id = int(raw_chat) if raw_chat else event.chat_id
+    chat_id = int(raw_chat) if raw_chat else (get_user_target_group(uid) or event.chat_id)
 
     left = await vc_manager.leave_vc(uid, chat_id)
     if left:
@@ -487,55 +589,116 @@ async def leavevc_cmd(event):
         await event.respond("⚠️ **ɪꜱ ᴄʜᴀᴛ ᴍᴇɪɴ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴠᴄ ꜱᴛʀᴇᴀᴍ ɴᴀʜɪ ᴍɪʟᴀ.**")
 
 
+@bot.on(events.NewMessage(pattern=r"^/livevc(?:\s+(-?\d+))?(?:\s+(.+))?$"))
+async def livevc_cmd(event):
+    uid = event.sender_id
+    sessions = load_json(config.SESSIONS_FILE, {})
+    user_info = sessions.get(str(uid))
+
+    if not user_info or not user_info.get("session_string"):
+        await event.respond("⚠️ **ᴘᴇʜʟᴇ `/login` ꜱᴇ ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ᴋᴀʀᴇɪɴ.**")
+        return
+
+    raw_chat = event.pattern_match.group(1)
+    chat_id = int(raw_chat) if raw_chat else (get_user_target_group(uid) or event.chat_id)
+    if chat_id == uid:
+        await event.respond("❌ **ɢʀᴏᴜᴘ/ᴄʜᴀɴɴᴇʟ ᴄʜᴀᴛ ɪᴅ ᴅᴇɪɴ, ᴊᴀɪꜱᴇ `/livevc -1001234567890 <url>`**")
+        return
+
+    source_arg = (event.pattern_match.group(2) or "").strip()
+    if not source_arg:
+        await event.respond(
+            "❌ **ʟɪᴠᴇ ꜱᴛʀᴇᴀᴍ ᴜʀʟ ʏᴀ ꜱᴏᴜʀᴄᴇ ᴅᴇɪɴ.**\n\n"
+            "> ᴜꜱᴀɢᴇ: `/livevc -1001234567890 https://example.com/live_audio`"
+        )
+        return
+
+    msg = await event.respond("⚡ **ʟɪᴠᴇ ᴠᴄ ꜱᴛʀᴇᴀᴍ ꜱᴛᴀʀᴛ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**")
+    try:
+        await vc_manager.start_live_stream(
+            uid=uid,
+            session_string=user_info["session_string"],
+            chat_id=chat_id,
+            live_source=source_arg,
+        )
+        await msg.edit(
+            f"✅ **ʟɪᴠᴇ ᴠᴄ ꜱᴛʀᴇᴀᴍ ᴀᴄᴛɪᴠᴇ**\n\n"
+            f"> 🆔 **ᴄʜᴀᴛ:** `{chat_id}`\n"
+            f"> 🔗 **ꜱᴏᴜʀᴄᴇ:** `{source_arg}`"
+        )
+    except Exception as e:
+        await msg.edit(f"❌ **ʟɪᴠᴇ ᴠᴄ ꜰᴀɪʟ ʜᴜᴀ:** `{e}`")
+
+
+@bot.on(events.NewMessage(pattern=r"^/stoplive(?:\s+(-?\d+))?$"))
+async def stoplive_cmd(event):
+    uid = event.sender_id
+    raw_chat = event.pattern_match.group(1)
+    chat_id = int(raw_chat) if raw_chat else (get_user_target_group(uid) or event.chat_id)
+
+    left = await vc_manager.leave_vc(uid, chat_id)
+    if left:
+        await event.respond(f"🛑 **ʟɪᴠᴇ ᴠᴄ ꜱᴛʀᴇᴀᴍ ʙᴀɴᴅ ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ (`{chat_id}`).**")
+    else:
+        await event.respond("⚠️ **ɪꜱ ᴄʜᴀᴛ ᴍᴇɪɴ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ʟɪᴠᴇ ꜱᴛʀᴇᴀᴍ ɴᴀʜɪ ᴍɪʟᴀ.**")
+
+
 @bot.on(events.CallbackQuery)
 async def callback_handler(event):
-    data = event.data
-    uid = event.sender_id
+    try:
+        data = event.data
+        uid = event.sender_id
 
-    if data == b"menu_help":
-        await event.answer("Help Menu")
-        await event.respond(HELP_MENU_TEXT)
-    elif data == b"menu_guide":
-        await event.answer("Guide")
-        await event.respond(GUIDE_TEXT)
-    elif data == b"menu_presets":
-        await event.answer("Presets")
-        await event.respond(format_presets_text(uid), buttons=preset_buttons())
-    elif data == b"menu_volume":
-        await event.answer("Volume")
-        await event.respond(format_volume_text(uid), buttons=volume_buttons(get_user_volume(uid)))
-    elif data.startswith(b"set_preset:"):
-        pname = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
-        if set_user_preset(uid, pname):
-            await event.answer(f"Preset: {pname}")
-            await event.respond(f"✅ **ᴘʀᴇꜱᴇᴛ ꜱᴇᴛ:** `{pname}`")
-        else:
-            await event.answer("Invalid preset", alert=True)
-    elif data.startswith(b"set_vol:") or data.startswith(b"step_vol:"):
-        raw_num = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
-        try:
-            saved = set_user_volume(uid, int(raw_num))
-            await event.answer(f"Volume: {saved}/1000")
+        if data == b"menu_help":
+            await event.answer("Help Menu")
+            await event.respond(HELP_MENU_TEXT)
+        elif data == b"menu_guide":
+            await event.answer("Guide")
+            await event.respond(GUIDE_TEXT)
+        elif data == b"menu_presets":
+            await event.answer("Presets")
+            await event.respond(format_presets_text(uid), buttons=preset_buttons())
+        elif data == b"menu_volume":
+            await event.answer("Volume")
+            await event.respond(format_volume_text(uid), buttons=volume_buttons(get_user_volume(uid)))
+        elif data.startswith(b"set_preset:"):
+            pname = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
+            if set_user_preset(uid, pname):
+                await event.answer(f"Preset: {pname}")
+                await event.respond(f"✅ **ᴘʀᴇꜱᴇᴛ ꜱᴇᴛ:** `{pname}`")
+            else:
+                await event.answer("Invalid preset", alert=True)
+        elif data.startswith(b"set_vol:") or data.startswith(b"step_vol:"):
+            raw_num = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
             try:
-                await event.edit(format_volume_text(uid), buttons=volume_buttons(saved))
+                saved = set_user_volume(uid, int(raw_num))
+                await event.answer(f"Volume: {saved}/{config.MAX_VOLUME}")
+                try:
+                    await event.edit(format_volume_text(uid), buttons=volume_buttons(saved))
+                except Exception:
+                    await event.respond(format_volume_text(uid), buttons=volume_buttons(saved))
             except Exception:
-                await event.respond(format_volume_text(uid), buttons=volume_buttons(saved))
+                await event.answer("Invalid volume", alert=True)
+        elif data == b"voice_on":
+            set_voice_enabled(uid, True)
+            await event.answer("Voice Changer ON")
+            await event.respond("🎙️ **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ** ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
+        elif data == b"voice_off":
+            set_voice_enabled(uid, False)
+            await event.answer("Voice Changer OFF")
+            await event.respond("🔇 **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏꜰꜰ** ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
+        elif data == b"start_login":
+            await event.answer("Login")
+            await begin_login_flow(uid, event.respond)
+        elif data == b"show_accounts":
+            await event.answer("Accounts")
+            await event.respond(format_accounts_list())
+    except Exception as e:
+        try:
+            await event.answer("Error occurred", alert=False)
         except Exception:
-            await event.answer("Invalid volume", alert=True)
-    elif data == b"voice_on":
-        set_voice_enabled(uid, True)
-        await event.answer("Voice Changer ON")
-        await event.respond("🎙️ **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ** ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
-    elif data == b"voice_off":
-        set_voice_enabled(uid, False)
-        await event.answer("Voice Changer OFF")
-        await event.respond("🔇 **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏꜰꜰ** ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
-    elif data == b"start_login":
-        await event.answer("Login")
-        await begin_login_flow(uid, event.respond)
-    elif data == b"show_accounts":
-        await event.answer("Accounts")
-        await event.respond(format_accounts_list())
+            pass
+        print(f"Callback error: {e}")
 
 
 @bot.on(events.NewMessage)
@@ -545,112 +708,153 @@ async def message_router(event):
 
     uid = event.sender_id
 
-    # 1. Login steps
-    if uid in login_states:
-        state = login_states[uid]
-        step = state["step"]
-        client: TelegramClient = state["client"]
-        text = (event.text or "").strip()
+    try:
+        # 1. Login steps
+        if uid in login_states:
+            state = login_states[uid]
+            step = state["step"]
+            client: TelegramClient = state["client"]
+            text = (event.text or "").strip()
 
-        if step == "phone":
-            try:
-                sent = await client.send_code_request(text)
-                state["phone"] = text
-                state["phone_code_hash"] = sent.phone_code_hash
-                state["step"] = "code"
-                await event.respond("📩 **ᴏᴛᴘ ʙʜᴇᴊᴇɪɴ** — ᴛᴇʟᴇɢʀᴀᴍ ꜱᴇ ᴀᴀʏᴀ ᴄᴏᴅᴇ ʟɪᴋʜᴇɪɴ.")
-            except Exception as e:
-                await client.disconnect()
-                del login_states[uid]
-                await event.respond(f"❌ ᴄᴏᴅᴇ ʙʜᴇᴊɴᴇ ᴍᴇɪɴ ᴇʀʀᴏʀ: `{e}`")
-            return
+            if step == "phone":
+                try:
+                    sent = await client.send_code_request(text)
+                    state["phone"] = text
+                    state["phone_code_hash"] = sent.phone_code_hash
+                    state["step"] = "code"
+                    await event.respond("📩 **ᴏᴛᴘ ʙʜᴇᴊᴇɪɴ** — ᴛᴇʟᴇɢʀᴀᴍ ꜱᴇ ᴀᴀʏᴀ ᴄᴏᴅᴇ ʟɪᴋʜᴇɪɴ.")
+                except Exception as e:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    login_states.pop(uid, None)
+                    await event.respond(f"❌ ᴄᴏᴅᴇ ʙʜᴇᴊɴᴇ ᴍᴇɪɴ ᴇʀʀᴏʀ: `{e}`")
+                return
 
-        if step == "code":
-            code = text.replace(" ", "")
+            if step == "code":
+                code = text.replace(" ", "")
+                try:
+                    await client.sign_in(
+                        phone=state["phone"],
+                        code=code,
+                        phone_code_hash=state["phone_code_hash"],
+                    )
+                    me = await client.get_me()
+                    full_name = " ".join(
+                        part for part in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if part
+                    ) or "User"
+                    session_str = client.session.save()
+
+                    sessions = load_json(config.SESSIONS_FILE, {})
+                    sessions[str(uid)] = {
+                        "phone": state["phone"],
+                        "name": full_name,
+                        "username": getattr(me, "username", None) if isinstance(me, User) else None,
+                        "session_string": session_str,
+                    }
+                    save_json(config.SESSIONS_FILE, sessions)
+
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    login_states.pop(uid, None)
+                    asyncio.create_task(vc_manager.prewarm(uid, session_str))
+                    await event.respond(f"✅ **ʟᴏɢɪɴ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ** — `{full_name}` ꜱᴀᴠᴇ ʜᴏ ɢᴀʏᴀ.")
+                except SessionPasswordNeededError:
+                    state["step"] = "2fa"
+                    await event.respond("🔑 **2ꜰᴀ ᴘᴀꜱꜱᴡᴏʀᴅ ʙʜᴇᴊᴇɪɴ** — ᴀᴘɴᴀ ᴄʟᴏᴜᴅ ᴘᴀꜱꜱᴡᴏʀᴅ ʟɪᴋʜᴇɪɴ.")
+                except Exception as e:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    login_states.pop(uid, None)
+                    await event.respond(f"❌ ʟᴏɢɪɴ ꜰᴀɪʟ ʜᴜᴀ: `{e}`")
+                return
+
+            if step == "2fa":
+                try:
+                    await client.sign_in(password=text)
+                    me = await client.get_me()
+                    full_name = " ".join(
+                        part for part in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if part
+                    ) or "User"
+                    session_str = client.session.save()
+
+                    sessions = load_json(config.SESSIONS_FILE, {})
+                    sessions[str(uid)] = {
+                        "phone": state["phone"],
+                        "name": full_name,
+                        "username": getattr(me, "username", None) if isinstance(me, User) else None,
+                        "session_string": session_str,
+                    }
+                    save_json(config.SESSIONS_FILE, sessions)
+
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    login_states.pop(uid, None)
+                    asyncio.create_task(vc_manager.prewarm(uid, session_str))
+                    await event.respond(f"✅ **2ꜰᴀ ʟᴏɢɪɴ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ** — `{full_name}` ꜱᴀᴠᴇ ʜᴏ ɢᴀʏᴀ.")
+                except Exception as e:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                    login_states.pop(uid, None)
+                    await event.respond(f"❌ 2ꜰᴀ ʟᴏɢɪɴ ꜰᴀɪʟ ʜᴜᴀ: `{e}`")
+                return
+
+        # 2. Voice note / audio processing + fast auto target-group VC stream
+        if event.voice or event.audio:
+            if not is_voice_enabled(uid):
+                await event.respond("🔇 ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴀʙʜɪ **ᴏꜰꜰ** ʜᴀɪ. ᴄʜᴀʟᴜ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ `/voiceon` ʙʜᴇᴊᴇɪɴ.")
+                return
+
+            preset_name = get_user_preset(uid)
+            vol_level = get_user_volume(uid)
+            target_chat = get_user_target_group(uid)
+
+            in_file = os.path.join(config.TEMP_AUDIO_DIR, f"in_{uid}_{event.id}.ogg")
+            out_ogg = os.path.join(config.TEMP_AUDIO_DIR, f"out_{uid}_{event.id}.ogg")
+            out_mp3 = os.path.join(config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(target_chat)}.mp3") if target_chat else None
+
             try:
-                await client.sign_in(
-                    phone=state["phone"],
-                    code=code,
-                    phone_code_hash=state["phone_code_hash"],
+                await event.download_media(file=in_file)
+                await apply_voice_preset(
+                    in_file,
+                    out_ogg,
+                    preset_name=preset_name,
+                    output_format=None,
+                    volume_level=vol_level,
                 )
-                me = await client.get_me()
-                full_name = " ".join(
-                    part for part in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if part
-                ) or "User"
-                session_str = client.session.save()
+                await event.respond(
+                    file=out_ogg,
+                    voice_note=bool(event.voice),
+                    caption=f"🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ** (`{preset_name}` | ᴠᴏʟ: `{vol_level}/{config.MAX_VOLUME}`)",
+                )
 
-                sessions = load_json(config.SESSIONS_FILE, {})
-                sessions[str(uid)] = {
-                    "phone": state["phone"],
-                    "name": full_name,
-                    "username": getattr(me, "username", None) if isinstance(me, User) else None,
-                    "session_string": session_str,
-                }
-                save_json(config.SESSIONS_FILE, sessions)
-
-                await client.disconnect()
-                del login_states[uid]
-                await event.respond(f"✅ **ʟᴏɢɪɴ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ** — `{full_name}` ꜱᴀᴠᴇ ʜᴏ ɢᴀʏᴀ.")
-            except SessionPasswordNeededError:
-                state["step"] = "2fa"
-                await event.respond("🔑 **2ꜰᴀ ᴘᴀꜱꜱᴡᴏʀᴅ ʙʜᴇᴊᴇɪɴ** — ᴀᴘɴᴀ ᴄʟᴏᴜᴅ ᴘᴀꜱꜱᴡᴏʀᴅ ʟɪᴋʜᴇɪɴ.")
+                if target_chat and out_mp3:
+                    sessions = load_json(config.SESSIONS_FILE, {})
+                    user_info = sessions.get(str(uid))
+                    if user_info and user_info.get("session_string"):
+                        shutil.copyfile(out_ogg, out_mp3)
+                        await vc_manager.join_and_stream(
+                            uid=uid,
+                            session_string=user_info["session_string"],
+                            chat_id=target_chat,
+                            audio_source=out_mp3,
+                        )
             except Exception as e:
-                await client.disconnect()
-                del login_states[uid]
-                await event.respond(f"❌ ʟᴏɢɪɴ ꜰᴀɪʟ ʜᴜᴀ: `{e}`")
-            return
-
-        if step == "2fa":
-            try:
-                await client.sign_in(password=text)
-                me = await client.get_me()
-                full_name = " ".join(
-                    part for part in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if part
-                ) or "User"
-                session_str = client.session.save()
-
-                sessions = load_json(config.SESSIONS_FILE, {})
-                sessions[str(uid)] = {
-                    "phone": state["phone"],
-                    "name": full_name,
-                    "username": getattr(me, "username", None) if isinstance(me, User) else None,
-                    "session_string": session_str,
-                }
-                save_json(config.SESSIONS_FILE, sessions)
-
-                await client.disconnect()
-                del login_states[uid]
-                await event.respond(f"✅ **2ꜰᴀ ʟᴏɢɪɴ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ** — `{full_name}` ꜱᴀᴠᴇ ʜᴏ ɢᴀʏᴀ.")
-            except Exception as e:
-                await client.disconnect()
-                del login_states[uid]
-                await event.respond(f"❌ 2ꜰᴀ ʟᴏɢɪɴ ꜰᴀɪʟ ʜᴜᴀ: `{e}`")
-            return
-
-    # 2. Voice note / audio processing
-    if event.voice or event.audio:
-        if not is_voice_enabled(uid):
-            await event.respond("🔇 ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴀʙʜɪ **ᴏꜰꜰ** ʜᴀɪ. ᴄʜᴀʟᴜ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ `/voiceon` ʙʜᴇᴊᴇɪɴ.")
-            return
-
-        preset_name = get_user_preset(uid)
-        vol_level = get_user_volume(uid)
-        in_file = os.path.join(config.TEMP_AUDIO_DIR, f"in_{uid}_{event.id}.ogg")
-        out_file = os.path.join(config.TEMP_AUDIO_DIR, f"out_{uid}_{event.id}.ogg")
-        try:
-            await event.download_media(file=in_file)
-            apply_voice_preset(in_file, out_file, preset_name=preset_name, volume_level=vol_level)
-            await event.respond(
-                file=out_file,
-                voice_note=bool(event.voice),
-                caption=f"🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ** (`{preset_name}` | ᴠᴏʟ: `{vol_level}/1000`)",
-            )
-        except Exception as e:
-            await event.respond(f"❌ ᴀᴜᴅɪᴏ ᴘʀᴏᴄᴇꜱꜱ ᴇʀʀᴏʀ: `{e}`")
-        finally:
-            for path in (in_file, out_file):
-                if os.path.exists(path):
-                    os.remove(path)
+                await event.respond(f"❌ ᴀᴜᴅɪᴏ ᴘʀᴏᴄᴇꜱꜱ / ᴠᴄ ᴇʀʀᴏʀ: `{e}`")
+            finally:
+                cleanup_temp_file(in_file)
+                cleanup_temp_file(out_ogg)
+    except Exception as e:
+        print(f"Message router error: {e}")
 
 
 async def health_handler(request):
@@ -675,4 +879,10 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    while True:
+        try:
+            asyncio.run(main())
+        except KeyboardInterrupt:
+            break
+        except Exception as e:
+            print(f"Runner recovered from crash: {e}")
