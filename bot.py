@@ -87,8 +87,10 @@ def apply_voice_preset(
     )
 
     cmd = ["ffmpeg", "-y", "-i", input_path, "-af", filter_chain]
-    if output_format:
-        cmd.extend(["-f", output_format])
+    if output_format == "mp3":
+        cmd.extend(["-f", "mp3"])
+    else:
+        cmd.extend(["-c:a", "libopus", "-b:a", "64k"])
     cmd.append(output_path)
 
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
