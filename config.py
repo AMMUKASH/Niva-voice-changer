@@ -14,29 +14,32 @@ START_IMG = "https://files.catbox.moe/dyrbu4.jpg"
 
 SAMPLE_RATE = 48000
 
-# 3 noticeable normal DSP presets (koi real/AI voice nahi, sirf ffmpeg audio filters)
+# 3 strong DSP presets (real aawaz se clearly alag; koi real/AI voice cloning nahi)
 DEFAULT_PRESET = "deep_loud"
 VOICE_PRESETS = {
     "deep_loud": {
-        "label": "ᴅᴇᴇᴘ + ʟᴏᴜᴅ",
-        "pitch": 0.84,
-        "volume": 1.65,
-        "highpass": 70,
-        "lowpass": 3800,
+        "label": "ʜᴇᴀᴠʏ ᴅᴇᴇᴘ + ʟᴏᴜᴅ",
+        "pitch": 0.62,
+        "volume": 1.85,
+        "highpass": 55,
+        "lowpass": 3200,
+        "echo": True,
     },
     "warm_clear": {
-        "label": "ᴡᴀʀᴍ + ᴄʟᴇᴀʀ",
-        "pitch": 0.90,
-        "volume": 1.50,
-        "highpass": 90,
-        "lowpass": 3500,
+        "label": "ꜱʜɪꜰᴛᴇᴅ + ʙʀɪɢʜᴛ",
+        "pitch": 1.25,
+        "volume": 1.60,
+        "highpass": 120,
+        "lowpass": 4500,
+        "echo": False,
     },
     "soft_deep": {
-        "label": "ꜱᴏꜰᴛ ᴅᴇᴇᴘ",
-        "pitch": 0.78,
-        "volume": 1.55,
-        "highpass": 60,
-        "lowpass": 3600,
+        "label": "ᴜʟᴛʀᴀ ʙᴀꜱꜱ",
+        "pitch": 0.56,
+        "volume": 1.75,
+        "highpass": 50,
+        "lowpass": 2900,
+        "echo": True,
     },
 }
 
