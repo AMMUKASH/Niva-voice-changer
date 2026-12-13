@@ -9,6 +9,7 @@ from telethon.sessions import StringSession
 from telethon.tl.types import User
 
 import config
+from vc_manager import vc_manager
 
 os.makedirs(config.TEMP_AUDIO_DIR, exist_ok=True)
 
@@ -29,43 +30,73 @@ def save_json(path: str, data: dict) -> None:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
-def is_voice_enabled(uid: int) -> bool:
+def get_user_cfg(uid: int) -> dict:
     settings = load_json(config.SETTINGS_FILE, {})
-    user_cfg = settings.get(str(uid), {})
-    return bool(user_cfg.get("voice_enabled", True))
+    cfg = settings.get(str(uid), {})
+    return cfg if isinstance(cfg, dict) else {}
 
 
-def set_voice_enabled(uid: int, enabled: bool) -> None:
+def update_user_cfg(uid: int, key: str, value) -> None:
     settings = load_json(config.SETTINGS_FILE, {})
-    key = str(uid)
-    if key not in settings or not isinstance(settings[key], dict):
-        settings[key] = {}
-    settings[key]["voice_enabled"] = enabled
+    ukey = str(uid)
+    if ukey not in settings or not isinstance(settings[ukey], dict):
+        settings[ukey] = {}
+    settings[ukey][key] = value
     save_json(config.SETTINGS_FILE, settings)
 
 
-def normal_deep_loud_voice(input_path: str, output_path: str) -> None:
-    deep_rate = int(config.SAMPLE_RATE * config.PITCH_FACTOR)
+def is_voice_enabled(uid: int) -> bool:
+    return bool(get_user_cfg(uid).get("voice_enabled", True))
+
+
+def set_voice_enabled(uid: int, enabled: bool) -> None:
+    update_user_cfg(uid, "voice_enabled", enabled)
+
+
+def get_user_preset(uid: int) -> str:
+    preset = get_user_cfg(uid).get("preset", config.DEFAULT_PRESET)
+    return preset if preset in config.VOICE_PRESETS else config.DEFAULT_PRESET
+
+
+def set_user_preset(uid: int, preset_name: str) -> bool:
+    if preset_name not in config.VOICE_PRESETS:
+        return False
+    update_user_cfg(uid, "preset", preset_name)
+    return True
+
+
+def apply_voice_preset(
+    input_path: str,
+    output_path: str,
+    preset_name: str = config.DEFAULT_PRESET,
+    output_format: str | None = None,
+) -> None:
+    preset = config.VOICE_PRESETS.get(preset_name) or config.VOICE_PRESETS[config.DEFAULT_PRESET]
+    pitch = float(preset["pitch"])
+    volume = float(preset["volume"])
+    highpass = int(preset["highpass"])
+    lowpass = int(preset["lowpass"])
+
+    shifted_rate = int(config.SAMPLE_RATE * pitch)
     filter_chain = (
-        f"asetrate={deep_rate},"
+        f"asetrate={shifted_rate},"
         f"aresample={config.SAMPLE_RATE},"
-        f"volume={config.VOLUME_FACTOR}"
+        f"highpass=f={highpass},"
+        f"lowpass=f={lowpass},"
+        f"volume={volume}"
     )
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        input_path,
-        "-af",
-        filter_chain,
-        output_path,
-    ]
+
+    cmd = ["ffmpeg", "-y", "-i", input_path, "-af", filter_chain]
+    if output_format:
+        cmd.extend(["-f", output_format])
+    cmd.append(output_path)
+
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 START_CAPTION = (
     "🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ ʙᴏᴛ**\n\n"
-    "> ✨ ʜᴀʟᴋᴀ ᴅᴇᴇᴘ ᴀᴜʀ ʟᴏᴜᴅ ᴠᴏɪᴄᴇ ᴘʀᴏᴄᴇssɪɴɢ\n"
+    "> ✨ 3 ɴᴏʀᴍᴀʟ ᴅꜱᴘ ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ (ᴠᴏɪᴄᴇ ɴᴏᴛᴇ + ᴠᴄ)\n"
     "> 🔐 ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ & ꜱᴇꜱꜱɪᴏɴ ᴍᴀɴᴀɢᴇᴍᴇɴᴛ\n"
     "> ⚡ ʀᴇɴᴅᴇʀ + ᴄʀᴏɴ ʀᴇᴀᴅʏ\n\n"
     f"👑 **ᴏᴡɴᴇʀ:** {config.OWNER_USERNAME}\n"
@@ -78,21 +109,24 @@ HELP_MENU_TEXT = (
     "> 🔹 `/start` — ꜱᴛᴀʀᴛ ᴍᴇɴᴜ & ʙᴏᴛ ɪɴꜰᴏ\n"
     "> 🔹 `/help` — ᴀʟʟ ᴄᴏᴍᴍᴀɴᴅꜱ ʟɪꜱᴛ\n"
     "> 🔹 `/guide` — ᴄᴏᴍᴘʟᴇᴛᴇ ᴜꜱᴀɢᴇ ɢᴜɪᴅᴇ\n"
+    "> 🔹 `/preset` — 3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ ᴄʜᴜɴᴇɪɴ\n"
     "> 🔹 `/voiceon` — ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ ᴋᴀʀᴇɪɴ\n"
     "> 🔹 `/voiceoff` — ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏꜰꜰ ᴋᴀʀᴇɪɴ\n"
     "> 🔹 `/login` — ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ꜱᴛᴀʀᴛ ᴋᴀʀᴇɪɴ\n"
     "> 🔹 `/accounts` — ʟᴏɢɢᴇᴅ-ɪɴ ᴀᴄᴄᴏᴜɴᴛꜱ ᴅᴇᴋʜᴇɪɴ\n"
     "> 🔹 `/status` — ᴀᴘɴᴀ ꜱᴛᴀᴛᴜꜱ ᴄʜᴇᴄᴋ ᴋᴀʀᴇɪɴ\n"
-    "> 🔹 `/logout` — ᴀᴘɴᴀ ꜱᴇꜱꜱɪᴏɴ ʜᴀᴛᴀʏᴇɪɴ"
+    "> 🔹 `/logout` — ᴀᴘɴᴀ ꜱᴇꜱꜱɪᴏɴ ʜᴀᴛᴀʏᴇɪɴ\n"
+    "> 🔹 `/joinvc <chat_id>` — ᴠᴄ ᴍᴇɪɴ ᴀᴜᴅɪᴏ ꜱᴛʀᴇᴀᴍ ᴋᴀʀᴇɪɴ\n"
+    "> 🔹 `/leavevc <chat_id>` — ᴠᴄ ꜱᴇ ʟᴇᴀᴠᴇ ᴋᴀʀᴇɪɴ"
 )
 
 GUIDE_TEXT = (
     "📘 **ᴄᴏᴍᴘʟᴇᴛᴇ ɢᴜɪᴅᴇ**\n\n"
-    "> 1️⃣ **ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ:** ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ **ᴏɴ** ʜᴏɴᴇ ᴘᴀʀ ʜᴀʀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ᴛʜᴏᴅᴀ ᴅᴇᴇᴘ (0.92x) ᴀᴜʀ ᴛʜᴏᴅᴀ ʟᴏᴜᴅ (1.35x) ʜᴏᴋᴀʀ ᴡᴀᴘᴀꜱ ᴍɪʟᴇɢᴀ.\n"
-    "> 2️⃣ **ᴏɴ / ᴏꜰꜰ ᴛᴏɢɢʟᴇ:** `/voiceoff` ꜱᴇ ɴᴏʀᴍᴀʟ ꜰᴏʀᴡᴀʀᴅ/ʀᴇᴘʟʏ ᴍᴏᴅᴇ ᴀᴜʀ `/voiceon` ꜱᴇ ᴡᴀᴘᴀꜱ ᴠᴏɪᴄᴇ ꜰɪʟᴛᴇʀ ᴄʜᴀʟᴜ ʜᴏɢᴀ.\n"
-    "> 3️⃣ **ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ:** `/login` ᴅᴀʙᴀᴇɪɴ, ᴘʜᴏɴᴇ ɴᴜᴍʙᴇʀ (+ᴄᴄ) ʙʜᴇᴊᴇɪɴ, ᴘʜɪʀ ᴏᴛᴘ (ᴀᴜʀ 2ꜰᴀ ʜᴏ ᴛᴏ ᴘᴀꜱꜱᴡᴏʀᴅ) ᴅᴀᴀʟᴇɪɴ.\n"
-    "> 4️⃣ **ᴀᴄᴄᴏᴜɴᴛꜱ ʟɪꜱᴛ:** `/accounts` ꜱᴇ ꜱᴀʙʜɪ ʟᴏɢɢᴇᴅ-ɪɴ ᴀᴄᴄᴏᴜɴᴛꜱ ᴋɪ ᴅᴇᴛᴀɪʟꜱ ꜱʜᴏᴡ ʜᴏɴɢɪ.\n"
-    "> 5️⃣ **ʀᴇɴᴅᴇʀ + ᴄʀᴏɴ:** ʙᴏᴛ ᴘᴏʀᴛ ᴘᴀʀ ʜᴇᴀʟᴛʜ ʀᴇꜱᴘᴏɴᴅ ᴋᴀʀᴛᴀ ʜᴀɪ; ᴄʀᴏɴ ꜱᴇ `/health` ᴘɪɴɢ ᴋᴀʀᴇɪɴ."
+    "> 1️⃣ **ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ʙʜᴇᴊᴇɪɴ:** ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ **ᴏɴ** ʜᴏɴᴇ ᴘᴀʀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ ᴀᴘᴋᴇ ꜱᴇʟᴇᴄᴛᴇᴅ ᴘʀᴇꜱᴇᴛ ꜱᴇ ᴘʀᴏᴄᴇꜱꜱ ʜᴏɢᴀ.\n"
+    "> 2️⃣ **3 ᴘʀᴇꜱᴇᴛꜱ:** `/preset deep_loud`, `/preset warm_clear`, ʏᴀ `/preset soft_deep` ꜱᴇ ᴘʀᴇꜱᴇᴛ ʙᴀᴅʟᴇɪɴ.\n"
+    "> 3️⃣ **ᴏɴ / ᴏꜰꜰ ᴛᴏɢɢʟᴇ:** `/voiceoff` ꜱᴇ ʙᴀɴᴅ ᴀᴜʀ `/voiceon` ꜱᴇ ᴄʜᴀʟᴜ ᴋᴀʀᴇɪɴ.\n"
+    "> 4️⃣ **ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ:** `/login` → ᴘʜᴏɴᴇ (+ᴄᴄ) → ᴏᴛᴘ → (2ꜰᴀ ʜᴏ ᴛᴏ ᴘᴀꜱꜱᴡᴏʀᴅ). `/accounts` ꜱᴇ ʟɪꜱᴛ ᴅᴇᴋʜᴇɪɴ.\n"
+    "> 5️⃣ **ᴠᴄ ꜱᴛʀᴇᴀᴍ:** ʟᴏɢɪɴ ᴋᴇ ʙᴀᴀᴅ ᴋɪꜱɪ ᴀᴜᴅɪᴏ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc -1001234567890` ʙʜᴇᴊᴇɪɴ; ʀᴏᴋɴᴇ ᴋᴇ ʟɪʏᴇ `/leavevc -1001234567890`."
 )
 
 
@@ -103,22 +137,49 @@ def main_buttons():
             Button.inline("📘 ɢᴜɪᴅᴇ", data=b"menu_guide"),
         ],
         [
+            Button.inline("🎛️ ᴘʀᴇꜱᴇᴛꜱ", data=b"menu_presets"),
+            Button.inline("👥 ᴀᴄᴄᴏᴜɴᴛꜱ", data=b"show_accounts"),
+        ],
+        [
             Button.inline("🎙️ ᴠᴏɪᴄᴇ ᴏɴ", data=b"voice_on"),
             Button.inline("🔇 ᴠᴏɪᴄᴇ ᴏꜰꜰ", data=b"voice_off"),
         ],
         [
             Button.inline("🔐 ʟᴏɢɪɴ", data=b"start_login"),
-            Button.inline("👥 ᴀᴄᴄᴏᴜɴᴛꜱ", data=b"show_accounts"),
+            Button.url("📢 ᴜᴘᴅᴀᴛᴇ", config.UPDATE_CHANNEL),
         ],
         [
-            Button.url("📢 ᴜᴘᴅᴀᴛᴇ", config.UPDATE_CHANNEL),
             Button.url("💬 ꜱᴜᴘᴘᴏʀᴛ", config.SUPPORT_CHAT),
+        ],
+    ]
+
+
+def preset_buttons():
+    return [
+        [
+            Button.inline("ᴅᴇᴇᴘ + ʟᴏᴜᴅ", data=b"set_preset:deep_loud"),
+            Button.inline("ᴡᴀʀᴍ + ᴄʟᴇᴀʀ", data=b"set_preset:warm_clear"),
+        ],
+        [
+            Button.inline("ꜱᴏꜰᴛ ᴅᴇᴇᴘ", data=b"set_preset:soft_deep"),
         ],
     ]
 
 
 bot = TelegramClient("nova_voice_bot_runner", config.API_ID, config.API_HASH)
 login_states: dict[int, dict] = {}
+
+
+def format_presets_text(uid: int) -> str:
+    current = get_user_preset(uid)
+    lines = [f"🎛️ **3 ᴠᴏɪᴄᴇ ᴘʀᴇꜱᴇᴛꜱ** (ᴀᴄᴛɪᴠᴇ: `{current}`)\n"]
+    for name, cfg in config.VOICE_PRESETS.items():
+        mark = "✅ " if name == current else ""
+        lines.append(
+            f"> {mark}`{name}` — **{cfg['label']}** (`{cfg['pitch']}x` ᴘɪᴛᴄʜ, `{cfg['volume']}x` ᴠᴏʟ)"
+        )
+    lines.append("\n> ʙᴀᴅᴀʟɴᴇ ᴋᴇ ʟɪʏᴇ ʙᴜᴛᴛᴏɴ ᴅᴀʙᴀᴇɪɴ ʏᴀ `/preset <name>` ʙʜᴇᴊᴇɪɴ.")
+    return "\n".join(lines)
 
 
 def format_accounts_list() -> str:
@@ -177,10 +238,26 @@ async def guide_cmd(event):
     await event.respond(GUIDE_TEXT, buttons=main_buttons())
 
 
+@bot.on(events.NewMessage(pattern=r"^/preset(?:\s+(\w+))?$"))
+async def preset_cmd(event):
+    uid = event.sender_id
+    chosen = (event.pattern_match.group(1) or "").strip().lower()
+
+    if not chosen:
+        await event.respond(format_presets_text(uid), buttons=preset_buttons())
+        return
+
+    if set_user_preset(uid, chosen):
+        await event.respond(f"✅ **ᴘʀᴇꜱᴇᴛ ꜱᴇᴛ:** `{chosen}`")
+    else:
+        valid = ", ".join(f"`{k}`" for k in config.VOICE_PRESETS)
+        await event.respond(f"❌ ɢᴀʟᴀᴛ ᴘʀᴇꜱᴇᴛ. ᴜꜱᴇ ᴋᴀʀᴇɪɴ: {valid}")
+
+
 @bot.on(events.NewMessage(pattern=r"^/voiceon$"))
 async def voice_on_cmd(event):
     set_voice_enabled(event.sender_id, True)
-    await event.respond("🎙️ **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ** — ᴀʙ ᴠᴏɪᴄᴇ ɴᴏᴛᴇꜱ ᴅᴇᴇᴘ + ʟᴏᴜᴅ ʜᴏɴɢᴇ.")
+    await event.respond("🎙️ **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ** — ᴀʙ ᴠᴏɪᴄᴇ ɴᴏᴛᴇꜱ ᴘʀᴏᴄᴇꜱꜱ ʜᴏɴɢᴇ.")
 
 
 @bot.on(events.NewMessage(pattern=r"^/voiceoff$"))
@@ -206,24 +283,105 @@ async def status_cmd(event):
     logged_in = str(uid) in sessions
     v_state = "ᴏɴ 🎙️" if is_voice_enabled(uid) else "ᴏꜰꜰ 🔇"
     l_state = "ʟᴏɢɢᴇᴅ ɪɴ ✅" if logged_in else "ɴᴏᴛ ʟᴏɢɢᴇᴅ ɪɴ ❌"
+    p_state = get_user_preset(uid)
     await event.respond(
         "📊 **ᴀᴘɴᴀ ꜱᴛᴀᴛᴜꜱ**\n\n"
         f"> 🎙️ ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ: **{v_state}**\n"
+        f"> 🎛️ ᴘʀᴇꜱᴇᴛ: `{p_state}`\n"
         f"> 🔐 ᴀᴄᴄᴏᴜɴᴛ: **{l_state}**"
     )
 
 
 @bot.on(events.NewMessage(pattern=r"^/logout$"))
 async def logout_cmd(event):
-    uid = str(event.sender_id)
+    uid_int = event.sender_id
+    uid = str(uid_int)
     sessions = load_json(config.SESSIONS_FILE, {})
-    login_states.pop(event.sender_id, None)
+    login_states.pop(uid_int, None)
+    await vc_manager.stop_user(uid_int)
     if uid in sessions:
         del sessions[uid]
         save_json(config.SESSIONS_FILE, sessions)
         await event.respond("🚪 **ʟᴏɢᴏᴜᴛ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟ** — ᴀᴘᴋᴀ ꜱᴇꜱꜱɪᴏɴ ʜᴀᴛᴀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
     else:
         await event.respond("⚠️ ᴋᴏɪ ꜱᴀᴠᴇᴅ ꜱᴇꜱꜱɪᴏɴ ɴᴀʜɪ ᴍɪʟᴀ.")
+
+
+@bot.on(events.NewMessage(pattern=r"^/joinvc(?:\s+(-?\d+))?$"))
+async def joinvc_cmd(event):
+    uid = event.sender_id
+    sessions = load_json(config.SESSIONS_FILE, {})
+    user_info = sessions.get(str(uid))
+
+    if not user_info or not user_info.get("session_string"):
+        await event.respond("⚠️ **ᴘᴇʜʟᴇ `/login` ꜱᴇ ᴀᴄᴄᴏᴜɴᴛ ʟᴏɢɪɴ ᴋᴀʀᴇɪɴ.**")
+        return
+
+    raw_chat = event.pattern_match.group(1)
+    chat_id = int(raw_chat) if raw_chat else event.chat_id
+    if chat_id == uid:
+        await event.respond("❌ **ɢʀᴏᴜᴘ/ᴄʜᴀɴɴᴇʟ ᴄʜᴀᴛ ɪᴅ ᴅᴇɪɴ, ᴊᴀɪꜱᴇ `/joinvc -1001234567890`.**")
+        return
+
+    audio_source = config.DEFAULT_VC_AUDIO
+    downloaded_temp = None
+
+    if event.is_reply:
+        reply_msg = await event.get_reply_message()
+        if reply_msg and (reply_msg.voice or reply_msg.audio):
+            downloaded_temp = os.path.join(config.TEMP_AUDIO_DIR, f"vc_src_{uid}_{reply_msg.id}")
+            audio_source = await reply_msg.download_media(file=downloaded_temp)
+
+    if not audio_source or not os.path.exists(audio_source):
+        await event.respond(
+            "❌ **ᴋᴏɪ ᴀᴜᴅɪᴏ ꜱᴏᴜʀᴄᴇ ɴᴀʜɪ ᴍɪʟᴀ.**\n\n"
+            "> ᴋɪꜱɪ ᴠᴏɪᴄᴇ/ᴀᴜᴅɪᴏ ᴍᴇꜱꜱᴀɢᴇ ᴘᴀʀ ʀᴇᴘʟʏ ᴋᴀʀᴋᴇ `/joinvc <chat_id>` ʙʜᴇᴊᴇɪɴ ʏᴀ `DEFAULT_VC_AUDIO` ꜰɪʟᴇ ʀᴀᴋʜᴇɪɴ."
+        )
+        return
+
+    preset_name = get_user_preset(uid)
+    filtered_path = os.path.join(config.TEMP_AUDIO_DIR, f"vc_{uid}_{abs(chat_id)}.mp3")
+    msg = await event.respond("🎙️ **ᴠᴄ ᴍᴇɪɴ ᴊᴏɪɴ ᴀᴜʀ ꜱᴛʀᴇᴀᴍ ꜱᴛᴀʀᴛ ʜᴏ ʀᴀʜᴀ ʜᴀɪ...**")
+
+    try:
+        apply_voice_preset(audio_source, filtered_path, preset_name=preset_name, output_format="mp3")
+        await vc_manager.join_and_stream(
+            uid=uid,
+            session_string=user_info["session_string"],
+            chat_id=chat_id,
+            audio_source=filtered_path,
+        )
+        await msg.edit(
+            f"✅ **ᴠᴄ ꜱᴛʀᴇᴀᴍ ʟɪᴠᴇ**\n\n"
+            f"> 🆔 **ᴄʜᴀᴛ:** `{chat_id}`\n"
+            f"> 🎛️ **ᴘʀᴇꜱᴇᴛ:** `{preset_name}`"
+        )
+    except Exception as e:
+        if os.path.exists(filtered_path):
+            try:
+                os.remove(filtered_path)
+            except Exception:
+                pass
+        await msg.edit(f"❌ **ᴠᴄ ᴊᴏɪɴ ꜰᴀɪʟ ʜᴜᴀ:** `{e}`")
+    finally:
+        if downloaded_temp and os.path.exists(downloaded_temp):
+            try:
+                os.remove(downloaded_temp)
+            except Exception:
+                pass
+
+
+@bot.on(events.NewMessage(pattern=r"^/leavevc(?:\s+(-?\d+))?$"))
+async def leavevc_cmd(event):
+    uid = event.sender_id
+    raw_chat = event.pattern_match.group(1)
+    chat_id = int(raw_chat) if raw_chat else event.chat_id
+
+    left = await vc_manager.leave_vc(uid, chat_id)
+    if left:
+        await event.respond(f"🚪 **ᴠᴄ ꜱᴇ ʟᴇᴀᴠᴇ ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ (`{chat_id}`).**")
+    else:
+        await event.respond("⚠️ **ɪꜱ ᴄʜᴀᴛ ᴍᴇɪɴ ᴋᴏɪ ᴀᴄᴛɪᴠᴇ ᴠᴄ ꜱᴛʀᴇᴀᴍ ɴᴀʜɪ ᴍɪʟᴀ.**")
 
 
 @bot.on(events.CallbackQuery)
@@ -237,13 +395,23 @@ async def callback_handler(event):
     elif data == b"menu_guide":
         await event.answer("Guide")
         await event.respond(GUIDE_TEXT)
+    elif data == b"menu_presets":
+        await event.answer("Presets")
+        await event.respond(format_presets_text(uid), buttons=preset_buttons())
+    elif data.startswith(b"set_preset:"):
+        pname = data.split(b":", 1)[1].decode("utf-8", errors="ignore")
+        if set_user_preset(uid, pname):
+            await event.answer(f"Preset: {pname}")
+            await event.respond(f"✅ **ᴘʀᴇꜱᴇᴛ ꜱᴇᴛ:** `{pname}`")
+        else:
+            await event.answer("Invalid preset", alert=True)
     elif data == b"voice_on":
         set_voice_enabled(uid, True)
-        await event.answer("Voice Changer ON", alert=False)
+        await event.answer("Voice Changer ON")
         await event.respond("🎙️ **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏɴ** ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
     elif data == b"voice_off":
         set_voice_enabled(uid, False)
-        await event.answer("Voice Changer OFF", alert=False)
+        await event.answer("Voice Changer OFF")
         await event.respond("🔇 **ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴏꜰꜰ** ᴋᴀʀ ᴅɪʏᴀ ɢᴀʏᴀ ʜᴀɪ.")
     elif data == b"start_login":
         await event.answer("Login")
@@ -348,15 +516,16 @@ async def message_router(event):
             await event.respond("🔇 ᴠᴏɪᴄᴇ ᴄʜᴀɴɢᴇʀ ᴀʙʜɪ **ᴏꜰꜰ** ʜᴀɪ. ᴄʜᴀʟᴜ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ `/voiceon` ʙʜᴇᴊᴇɪɴ.")
             return
 
+        preset_name = get_user_preset(uid)
         in_file = os.path.join(config.TEMP_AUDIO_DIR, f"in_{uid}_{event.id}.ogg")
         out_file = os.path.join(config.TEMP_AUDIO_DIR, f"out_{uid}_{event.id}.ogg")
         try:
             await event.download_media(file=in_file)
-            normal_deep_loud_voice(in_file, out_file)
+            apply_voice_preset(in_file, out_file, preset_name=preset_name)
             await event.respond(
                 file=out_file,
                 voice_note=bool(event.voice),
-                caption="🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ** (0.92x ᴅᴇᴇᴘ | 1.35x ʟᴏᴜᴅ)",
+                caption=f"🎙️ **ɴᴏᴠᴀ ᴠᴏɪᴄᴇ** (`{preset_name}`)",
             )
         except Exception as e:
             await event.respond(f"❌ ᴀᴜᴅɪᴏ ᴘʀᴏᴄᴇꜱꜱ ᴇʀʀᴏʀ: `{e}`")
