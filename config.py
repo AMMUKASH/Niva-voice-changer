@@ -12,12 +12,38 @@ OWNER_ID = int(os.environ.get("OWNER_ID", "8724182918"))
 
 START_IMG = "https://files.catbox.moe/dyrbu4.jpg"
 
-# Single normal preset: thodi si bhari (0.92x pitch) + thodi si loud (1.35x volume)
 SAMPLE_RATE = 48000
-PITCH_FACTOR = 0.92
-VOLUME_FACTOR = 1.35
 
-# Local JSON files (bina external database ke)
+# 3 normal DSP presets (koi real/AI voice nahi, sirf ffmpeg audio filters)
+DEFAULT_PRESET = "deep_loud"
+VOICE_PRESETS = {
+    "deep_loud": {
+        "label": "ᴅᴇᴇᴘ + ʟᴏᴜᴅ",
+        "pitch": 0.92,
+        "volume": 1.35,
+        "highpass": 60,
+        "lowpass": 4200,
+    },
+    "warm_clear": {
+        "label": "ᴡᴀʀᴍ + ᴄʟᴇᴀʀ",
+        "pitch": 1.0,
+        "volume": 1.20,
+        "highpass": 85,
+        "lowpass": 3900,
+    },
+    "soft_deep": {
+        "label": "ꜱᴏꜰᴛ ᴅᴇᴇᴘ",
+        "pitch": 0.88,
+        "volume": 1.20,
+        "highpass": 65,
+        "lowpass": 4000,
+    },
+}
+
+# VC streaming ke liye audio source
+DEFAULT_VC_AUDIO = os.environ.get("DEFAULT_VC_AUDIO", "vc_sample.mp3")
+
+# Local JSON files
 SESSIONS_FILE = "sessions.json"
 SETTINGS_FILE = "settings.json"
 TEMP_AUDIO_DIR = "temp_audio"
