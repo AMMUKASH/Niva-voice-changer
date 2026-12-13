@@ -14,12 +14,12 @@ START_IMG = "https://files.catbox.moe/dyrbu4.jpg"
 
 SAMPLE_RATE = 48000
 
-# Volume scale: 0 se 1000 (100 = 1.0x normal, 1000 = 10.0x full loud)
+# Volume scale: 0 se 2000 (100 = 1.0x normal, 1000 = 10.0x, 2000 = 20.0x max)
 MIN_VOLUME = 0
-MAX_VOLUME = 1000
-DEFAULT_VOLUME_LEVEL = 600
+MAX_VOLUME = 2000
+DEFAULT_VOLUME_LEVEL = 1000
 
-# 3 bhari (real/deep) DSP presets — bina echo aur full loud boost ke saath
+# 3 bhari (real/deep) DSP presets — clear + loud VC style
 DEFAULT_PRESET = "deep_loud"
 VOICE_PRESETS = {
     "deep_loud": {
@@ -27,8 +27,8 @@ VOICE_PRESETS = {
         "pitch": 0.80,
         "volume": 2.20,
         "highpass": 65,
-        "lowpass": 3400,
-        "bass_gain": 6.0,
+        "lowpass": 15000,
+        "bass_gain": 5.5,
         "echo": False,
     },
     "warm_clear": {
@@ -36,7 +36,7 @@ VOICE_PRESETS = {
         "pitch": 0.86,
         "volume": 2.00,
         "highpass": 75,
-        "lowpass": 3600,
+        "lowpass": 15000,
         "bass_gain": 4.5,
         "echo": False,
     },
@@ -45,13 +45,13 @@ VOICE_PRESETS = {
         "pitch": 0.76,
         "volume": 2.30,
         "highpass": 60,
-        "lowpass": 3200,
-        "bass_gain": 7.0,
+        "lowpass": 15000,
+        "bass_gain": 6.5,
         "echo": False,
     },
 }
 
-# VC streaming ke liye audio source
+# VC streaming ke liye default audio source
 DEFAULT_VC_AUDIO = os.environ.get("DEFAULT_VC_AUDIO", "vc_sample.mp3")
 
 # Local JSON files & temp directory
